@@ -18,10 +18,8 @@ def test_independent_checkouts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         remote = checkout.parent / "origin.git"
         monkeypatch.delenv("GIT_DIR", raising=False)
 
-        def git(*args: str) -> str:
-            return subprocess.check_output(
-                ["git", *args], cwd=checkout, text=True
-            ).strip()
+        def git(*args: str, cwd: Path = checkout) -> str:
+            return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
 
         assert git("remote", "get-url", "origin") == str(remote)
         assert git("-C", str(remote), "rev-parse", "--is-bare-repository") == "true"
@@ -33,6 +31,7 @@ def test_independent_checkouts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             [sys.executable, "-m", "pytest", "-q"],
             cwd=checkout,
             text=True,
+            check=False,
             capture_output=True,
         )
         assert result.returncode == 1
