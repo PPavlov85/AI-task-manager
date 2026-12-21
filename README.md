@@ -119,13 +119,13 @@ Reported total for six calls was USD 0.0002785. The proof uses synthetic source 
 
 From the repository root with Git, Make, Docker and uv 0.14.0 on PATH, run `make quality`. The first run downloads Python 3.13 if needed, locked dependencies and the pinned fixture image. PR CI runs the same command with read-only repository access. The test phase uses offline uv, scripted models and mock HTTP responses. No OpenRouter key or database is required.
 
-The CLI assembles the proof with local workspace, runner and agent adapters. The application workflow depends on interfaces and domain values. The domain uses only the Python standard library. The API and worker entry points validate startup settings and exit. HTTP serving and job processing come later.
+The CLI assembles the proof with local workspace, runner and agent adapters. The application workflow depends on interfaces and domain values. The domain uses only the Python standard library. The API startup and worker --check command validate settings and exit.
 
 Settings come from the process environment. The optional root `.env.example` shows defaults. The API port accepts 1–65535, the polling interval accepts positive values up to 3600 seconds and the Docker timeout accepts positive values up to 30 seconds.
 
 ```sh
 backend/.venv/bin/task-manager-api
-backend/.venv/bin/task-manager-worker
+backend/.venv/bin/task-manager-worker --check
 backend/.venv/bin/task-manager
 TASK_MANAGER_CHECK_TIMEOUT=invalid backend/.venv/bin/task-manager-worker
 ```
@@ -153,3 +153,24 @@ The quality command needs no running development service. It caches the pinned P
 2. On failure, inspect `docker compose ps` and run `uv run --locked alembic current` and `uv run --locked alembic history` from `backend`. Revision 0001 uses transactional DDL. If the previous schema and revision are intact, correct the cause and retry `make db-migrate` from the root.
 3. If the schema and revision disagree, keep writers stopped. Restore the verified backup into a clean, separate PostgreSQL 17 database with `pg_restore --exit-on-error --single-transaction`. Verify the revision and project records before switching over. Avoid stamping a failed migration as complete.
 4. Downgrading 0001 to base drops all application tables. Exercise that path only on the disposable database through the integration test. Never downgrade development to clear a test failure.
+
+## Persistent local worker (P1-08)
+
+Run from the root of one editable checkout on Linux. Stop any previous worker before migrating.
+
+```sh
+make db-up
+make db-migrate
+backend/.venv/bin/task-manager-worker --check
+backend/.venv/bin/task-manager-worker
+```
+
+The foreground worker polls until Ctrl+C or SIGTERM. Shutdown stops polling, drains claims already in flight and keeps renewing their leases. A host lock in `.local/worker` enforces one supervisor per installation. Use one controller checkout per host. The supervisor runs up to `TASK_MANAGER_WORKER_CONCURRENCY` jobs at once (1–16, default 2). The default lease is 30 seconds, configurable from 1 to 3600 with `TASK_MANAGER_WORKER_LEASE_SECONDS`. Renewal runs every third of the lease period.
+
+Only jobs of kind `proof` have a tool implementation at this stage. This local simulation records a receipt under `.local/worker`. It runs inside the worker, so terminating the process also stops the tool. There are no provider calls, GitHub writes or detached runners. Unsupported jobs pause for review.
+
+PostgreSQL claims eligible rows using `SKIP LOCKED`. A claim increments the generation and commits before tool work. The worker holds an exclusive project lock and commits the external operation ID before dispatch. After expiry, the new generation checks any previous receipt under the same lock. An exact match confirms the operation without dispatching it again. A missing receipt after dispatch, busy workspace or unresolved read pauses both job and run. Only transient read errors are retried, at most twice. Completion and pause require a matching owner, generation and unexpired database lease. None of these transitions releases a project slot.
+
+For a paused job, stop the worker and inspect `jobs.pause_reason`, `jobs.operation_id`, the corresponding `external_operations` row and the local receipt. Preserve the receipt directory. Leave ambiguous work paused until the owner reconciles the actual outcome. Do not clear the lease or replay a write to resolve ambiguity. Downgrading 0002 loses dispatch links and pause reasons.
+
+After `make quality`, repeat the isolated crash and lifecycle tests with `cd backend && uv run --locked pytest -q tests/test_worker.py tests/test_postgres.py`. The tests kill only their own spawned processes and advance lease expiry in the disposable database.

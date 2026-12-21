@@ -47,7 +47,10 @@ def test_startup(
     command: str, setting: str, value: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv(setting, value)
-    assert value in subprocess.check_output([command], text=True)
+    assert value in subprocess.check_output(
+        [command, "--check"] if command == "task-manager-worker" else [command],
+        text=True,
+    )
 
 
 @pytest.mark.parametrize(
