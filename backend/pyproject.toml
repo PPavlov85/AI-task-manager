@@ -3,6 +3,8 @@ name = "task-manager"
 version = "0.1.0"
 requires-python = "==3.13.*"
 dependencies = [
+    "httpx2>=2.18.1",
+    "openai>=3.74.1",
     "pydantic>=2.14.4",
     "pydantic-ai-slim[openrouter]>=2.83.0",
 ]

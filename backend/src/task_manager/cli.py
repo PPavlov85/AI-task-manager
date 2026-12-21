@@ -42,8 +42,32 @@ def create_fixture(destination: Path | None = None) -> Path:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Create a disposable Git fixture")
     parser.add_argument("--destination", type=Path, help="new or empty directory")
-    parser.add_argument("--proof", choices=["success", "correct", "block"])
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--live", action="store_true")
+    parser.add_argument("--budget-usd")
+    mode.add_argument("--proof", choices=["success", "correct", "block"])
     args = parser.parse_args()
+    if args.budget_usd is not None and not args.live:
+        parser.error("--budget-usd requires --live")
+    if args.live:
+        os.environ["PYDANTIC_AI_NO_VERSION_CHECK"] = "1"
+        os.environ["PYDANTIC_AI_NO_BANNER"] = "1"
+        from task_manager.adapters.agents.openrouter import Trial, TrialError
+        from task_manager.proof import prove_live
+
+        try:
+            trial = Trial.from_env(args.live, args.budget_usd)
+            checkout = create_fixture(args.destination)
+            print(checkout)
+            if prove_live(checkout, trial) == "BLOCKED":
+                raise SystemExit(1)
+        except TrialError as error:
+            parser.error(str(error))
+        except (EOFError, ValueError, OSError, subprocess.CalledProcessError):
+            parser.error(
+                "Live proof interrupted or invalid fixture. Check local state."
+            )
+        return
     try:
         checkout = create_fixture(args.destination)
         print(checkout)

@@ -461,6 +461,8 @@ name = "task-manager"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "httpx2" },
+    { name = "openai" },
     { name = "pydantic" },
     { name = "pydantic-ai-slim", extra = ["openrouter"] },
 ]
@@ -474,6 +476,8 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "httpx2", specifier = ">=2.18.1" },
+    { name = "openai", specifier = ">=3.74.1" },
     { name = "pydantic", specifier = ">=2.14.4" },
     { name = "pydantic-ai-slim", extras = ["openrouter"], specifier = ">=2.83.0" },
 ]
