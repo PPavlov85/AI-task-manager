@@ -19,3 +19,4 @@ test-results/
 .local/
 .vscode/
 .DS_Store
+openrouter.env
