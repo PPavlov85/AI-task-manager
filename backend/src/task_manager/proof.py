@@ -126,12 +126,12 @@ def _live_draft(trial: Trial) -> PlanRevision:
     brief = trial.call(
         "manager",
         Brief,
-        "Fix calculator.py add(a,b) which subtracts. Keep test_acceptance.py unchanged. Document add in a second ticket.",
+        "In calculator.py, add(a,b) must return a + b for arbitrary numbers. Require add(2,3) == 5. Keep test_acceptance.py unchanged. Document add in a second ticket.",
     )
     plan = trial.call(
         "architect",
         PlanRevision,
-        "Plan exactly two tickets: A fixes add with no dependencies, B documents add and depends on A. Revision 1. Brief: "
+        "Plan exactly two tickets: A implements add(a,b) as a + b with no dependencies and must pass add(2,3) == 5, B documents add and depends on A. Revision 1. Brief: "
         + brief.model_dump_json(),
     )
     if [(t.ticket_id, t.dependencies) for t in plan.tickets] != [

@@ -96,4 +96,21 @@ Each role prints JSON with its model, request ID, token counts, elapsed millisec
 
 ### Verification record
 
-The automated four-role trial used mocked HTTP responses, a real Docker test and a local bare Git remote. The test required a passing exit code and a QA verdict citing the exact candidate digest. It also checked the simulated merge. On 22 December 2026 the authenticated zero-budget trial stopped before a draft was produced. Manager requests to Gemma 4 26B, Gemma 4 31B and GLM 5.3 returned HTTP 429. Nemotron 3.5 Lightning, Liquid LFM 3 1.7B and Intellect 4 returned HTTP 404. The latter two explicitly reported data-policy restrictions. No privacy policy was relaxed. Individual costs were unavailable. The provider reported zero aggregate key usage after the attempts. Live QA evidence remains pending.
+The automated four-role trial used mocked HTTP responses, a real Docker test and a local bare Git remote. The test required a passing exit code and a QA verdict citing the exact candidate digest. It also checked the simulated merge. On 22 December 2026 the authenticated zero-budget trial stopped before a draft was produced. Manager requests to Gemma 4 26B, Gemma 4 31B and GLM 5.3 returned HTTP 429. Nemotron 3.5 Lightning, Liquid LFM 3 1.7B and Intellect 4 returned HTTP 404. The latter two explicitly reported data-policy restrictions. No privacy policy was relaxed. Individual costs were unavailable. The provider reported zero aggregate key usage after the attempts.
+
+### Live verification on 22 December 2026
+
+The owner authorized a non-resetting USD 0.10 cap. To reproduce with a dedicated capped key, use the same local setup above with `openai/gpt-4.1-nano` for Manager and Developer and `google/gemini-2.5-flash-lite` for Architect and QA. Use `--live --budget-usd 0.10` only with explicit spending approval.
+
+The first draft incorrectly required subtraction. Refusal left the checkout clean. After clarifying the prompts, the owner approved revision 1 (`2278beb7a04b`). The Developer changed only calculator.py. Docker exited 0 and Gemini QA accepted candidate `7ba5ea62e492fd81cab3662cb886a6dcac6dd0067ad01ceb296907c8ffcec4d4` on attempt one. The local bare remote confirmed commit `45e2d65a792e9f60bea893b7da939af1ca838690` before B became ready. B did not run.
+
+| Draft | Role | Input tokens | Output tokens | Elapsed ms | USD |
+|---|---|---:|---:|---:|---:|
+| Refused | Manager | 91 | 50 | 1802 | 0.0000291 |
+| Refused | Architect | 205 | 111 | 760 | 0.0000649 |
+| Approved | Manager | 108 | 37 | 2626 | 0.0000256 |
+| Approved | Architect | 213 | 117 | 1102 | 0.0000681 |
+| Approved | Developer | 155 | 42 | 1873 | 0.0000323 |
+| Approved | QA | 249 | 84 | 879 | 0.0000585 |
+
+Reported total for six calls was USD 0.0002785. The proof uses synthetic source only. Review each plan for correctness even when it passes schema validation.
