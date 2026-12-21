@@ -131,3 +131,25 @@ TASK_MANAGER_CHECK_TIMEOUT=invalid backend/.venv/bin/task-manager-worker
 ```
 
 The last command intentionally exits nonzero and names the invalid variable without displaying its value.
+
+## Local persistence (P1-07)
+
+With Docker Compose v2 and uv available, run from the project root.
+
+```sh
+make db-up
+make db-migrate
+(cd backend && uv run --locked alembic current)
+make quality
+```
+
+Compose starts a pinned PostgreSQL 17 image at `127.0.0.1:55432`. The development user and database are both `task_manager`. Make creates a private random password in ignored `.local/pg-password` on first start. Keep that file for the lifetime of the named volume. Changing it alone will not rotate an initialized database password. `make db-down` stops the service and retains the data volume.
+
+The quality command needs no running development service. It caches the pinned PostgreSQL image and runs the database test against a separate container with temporary storage, a random loopback port and its own password. The test passes its own SQLAlchemy connection to Alembic and exercises upgrade, same-project contention, independent projects, key deduplication, release, downgrade and reapplication. To repeat only that test after setup, run `cd backend && uv run --locked pytest -q tests/test_postgres.py`.
+
+### Migration recovery
+
+1. Stop writers. Before migrating an existing database, create a protected backup outside Git. From the project root, run `(umask 077 && set -C && docker compose exec -T db pg_dump -U task_manager -d task_manager -Fc > .local/before-migration.dump)`. Use a fresh filename for each backup. Check that the dump completed successfully and test restoration in a separate empty database before relying on it.
+2. On failure, inspect `docker compose ps` and run `uv run --locked alembic current` and `uv run --locked alembic history` from `backend`. Revision 0001 uses transactional DDL. If the previous schema and revision are intact, correct the cause and retry `make db-migrate` from the root.
+3. If the schema and revision disagree, keep writers stopped. Restore the verified backup into a clean, separate PostgreSQL 17 database with `pg_restore --exit-on-error --single-transaction`. Verify the revision and project records before switching over. Avoid stamping a failed migration as complete.
+4. Downgrading 0001 to base drops all application tables. Exercise that path only on the disposable database through the integration test. Never downgrade development to clear a test failure.
