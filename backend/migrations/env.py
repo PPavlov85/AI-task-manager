@@ -1,10 +1,9 @@
 import asyncio
-from pathlib import Path
 
 from alembic import context
-from sqlalchemy import URL, Connection
+from sqlalchemy import Connection
 
-from task_manager.adapters.postgres import engine
+from task_manager.adapters.postgres import development_engine
 
 
 def migrate(connection: Connection) -> None:
@@ -14,19 +13,7 @@ def migrate(connection: Connection) -> None:
 
 
 async def development() -> None:
-    password = (
-        (Path(__file__).resolve().parents[2] / ".local/pg-password").read_text().strip()
-    )
-    db = engine(
-        URL.create(
-            "postgresql+psycopg",
-            username="task_manager",
-            password=password,
-            host="127.0.0.1",
-            port=55432,
-            database="task_manager",
-        )
-    )
+    db = development_engine()
     try:
         async with db.connect() as connection:
             await connection.run_sync(migrate)
