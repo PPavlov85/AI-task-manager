@@ -6,22 +6,7 @@ import tempfile
 from pathlib import Path
 
 from task_manager.adapters.workspace.fixture import ACCEPTANCE, TEST
-
-
-def git(cwd: Path, *args: str) -> None:
-    # Ignore inherited repository paths, hooks and global URL rewrites.
-    subprocess.run(
-        ["git", *args],
-        cwd=cwd,
-        check=True,
-        stdout=subprocess.DEVNULL,
-        env={
-            "PATH": os.environ["PATH"],
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_ALLOW_PROTOCOL": "file",
-        },
-    )
+from task_manager.adapters.workspace.local_git import git
 
 
 def create_fixture(destination: Path | None = None) -> Path:
@@ -57,8 +42,17 @@ def create_fixture(destination: Path | None = None) -> Path:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Create a disposable Git fixture")
     parser.add_argument("--destination", type=Path, help="new or empty directory")
+    parser.add_argument("--proof", choices=["success", "correct", "block"])
     args = parser.parse_args()
     try:
-        print(create_fixture(args.destination))
-    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        checkout = create_fixture(args.destination)
+        print(checkout)
+        if args.proof:
+            os.environ["PYDANTIC_AI_NO_VERSION_CHECK"] = "1"
+            os.environ["PYDANTIC_AI_NO_BANNER"] = "1"
+            from task_manager.proof import prove
+
+            if prove(checkout, args.proof) == "BLOCKED":
+                raise SystemExit(1)
+    except (EOFError, ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.error(str(error))

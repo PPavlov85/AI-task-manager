@@ -55,3 +55,13 @@ class Review(Contract):
     verdict: Literal["accept", "reject"]
     findings: list[Text]
     evidence_ids: Items
+
+
+class ProposedChange(ChangeReport):
+    replacement: Text
+
+
+class CheckedChange(ChangeReport):
+    candidate_id: Text
+    exit_code: int
+    source: Text
