@@ -6,8 +6,10 @@ from pydantic_ai.models import Model
 from task_manager.application.contracts import (
     Brief,
     ChangeReport,
+    CheckedChange,
     Contract,
     PlanRevision,
+    ProposedChange,
     Review,
     Ticket,
 )
@@ -74,4 +76,19 @@ def qa(model: Model) -> Callable[[ChangeReport], Review]:
         ChangeReport,
         Review,
         "Review the reported changes, citing evidence. Preserve the ticket ID.",
+    )
+
+
+def proof_developer(model: Model) -> Callable[[Ticket], ProposedChange]:
+    return _handoff(
+        model, Ticket, ProposedChange, "Propose a replacement for calculator.py."
+    )
+
+
+def proof_qa(model: Model) -> Callable[[CheckedChange], Review]:
+    return _handoff(
+        model,
+        CheckedChange,
+        Review,
+        "Review the checked source and cite its candidate ID.",
     )

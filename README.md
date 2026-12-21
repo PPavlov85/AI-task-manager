@@ -51,3 +51,21 @@ From `backend`, run `uv run --locked pytest -v tests/test_runner.py`. The Docker
 The controller supplies a dedicated checkout and the expected identity from `capture`. Only `calculator.py` can be replaced. Keep the checkout exclusive during the preimage check and atomic replacement. Pass the returned frozen candidate to both checks so later edits cannot change the QA input.
 
 The runner calls the fixed Python acceptance function directly as UID 65534. It mounts just the two fixture files read-only, with networking disabled and temporary space in memory. The result includes a SHA-256 identity over the fixed test and module, exit code, first 8192 combined output bytes and timeout flag. A timeout defaults to 10 seconds and returns code 124. Use this proof only with the controlled fixture. Code under test shares the interpreter with the assertion and could interfere with it.
+
+## Offline approval proof (P1-04)
+
+From `backend`, with the Docker image above loaded, run one scenario per fresh fixture.
+
+```sh
+uv run --locked task-manager --proof success
+uv run --locked task-manager --proof correct
+uv run --locked task-manager --proof block
+```
+
+The CLI prints a checkout path and a full two-ticket draft. Enter the displayed approval phrase including the revision and content digest. Any other answer refuses the plan and leaves the new fixture unchanged.
+
+- `success` passes the test and scripted QA on attempt one.
+- `correct` passes the example with a hardcoded result. QA rejects it and the Developer fixes it once.
+- `block` fails the Docker check twice despite scripted QA acceptance. The CLI exits 1 and leaves B waiting.
+
+After both checks pass, inspect the fixture commit with `git show` in the printed checkout. Enter the separate merge phrase containing the commit SHA to fast-forward only the disposable bare remote. Any other answer leaves the commit local. B becomes ready only after the remote reports that SHA. The demo ends there. All role responses are scripted, real model requests are disabled and no workflow state persists across invocations.
