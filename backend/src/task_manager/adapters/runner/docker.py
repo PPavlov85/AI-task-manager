@@ -3,23 +3,16 @@ import selectors
 import subprocess
 import time
 import uuid
-from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from task_manager.adapters.workspace.fixture import ACCEPTANCE, MODULE, TEST, Candidate
+from task_manager.domain.fixture import ACCEPTANCE, MODULE, TEST, Candidate, Check
+
+__all__ = ["IMAGE", "OUTPUT_LIMIT", "Check", "run"]
 
 IMAGE = "python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7"
 OUTPUT_LIMIT = 8192
 COMMAND = "import sys; sys.path.insert(0, '/fixture'); import test_acceptance; test_acceptance.test_add()"
-
-
-@dataclass(frozen=True)
-class Check:
-    candidate_id: str
-    exit_code: int
-    output: bytes
-    timed_out: bool
 
 
 def _collect(

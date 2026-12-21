@@ -114,3 +114,20 @@ The first draft incorrectly required subtraction. Refusal left the checkout clea
 | Approved | QA | 249 | 84 | 879 | 0.0000585 |
 
 Reported total for six calls was USD 0.0002785. The proof uses synthetic source only. Review each plan for correctness even when it passes schema validation.
+
+## Backend foundation (P1-06)
+
+From the repository root with Git, Make, Docker and uv 0.14.0 on PATH, run `make quality`. The first run downloads Python 3.13 if needed, locked dependencies and the pinned fixture image. PR CI runs the same command with read-only repository access. The test phase uses offline uv, scripted models and mock HTTP responses. No OpenRouter key or database is required.
+
+The CLI assembles the proof with local workspace, runner and agent adapters. The application workflow depends on interfaces and domain values. The domain uses only the Python standard library. The API and worker entry points validate startup settings and exit. HTTP serving and job processing come later.
+
+Settings come from the process environment. The optional root `.env.example` shows defaults. The API port accepts 1–65535, the polling interval accepts positive values up to 3600 seconds and the Docker timeout accepts positive values up to 30 seconds.
+
+```sh
+backend/.venv/bin/task-manager-api
+backend/.venv/bin/task-manager-worker
+backend/.venv/bin/task-manager
+TASK_MANAGER_CHECK_TIMEOUT=invalid backend/.venv/bin/task-manager-worker
+```
+
+The last command intentionally exits nonzero and names the invalid variable without displaying its value.
