@@ -40,6 +40,9 @@ def create_fixture(destination: Path | None = None) -> Path:
 
 
 def main() -> None:
+    from task_manager.settings import load_settings
+
+    load_settings()
     parser = argparse.ArgumentParser(description="Create a disposable Git fixture")
     parser.add_argument("--destination", type=Path, help="new or empty directory")
     mode = parser.add_mutually_exclusive_group()
