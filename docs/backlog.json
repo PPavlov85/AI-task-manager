@@ -1,0 +1,255 @@
+[
+  {
+    "id": "P1-01",
+    "stage": "1.0",
+    "title": "[P1-01] Bootstrap the Python CLI and disposable Git fixture",
+    "depends_on": [],
+    "file": "docs/tickets/P1-01-cli.md"
+  },
+  {
+    "id": "P1-02",
+    "stage": "1.0",
+    "title": "[P1-02] Define the four typed agent contracts and offline model doubles",
+    "depends_on": [
+      "P1-01"
+    ],
+    "file": "docs/tickets/P1-02-roles.md"
+  },
+  {
+    "id": "P1-03",
+    "stage": "1.0",
+    "title": "[P1-03] Apply a fixture patch and run a network-isolated test",
+    "depends_on": [
+      "P1-01"
+    ],
+    "file": "docs/tickets/P1-03-proof-runner.md"
+  },
+  {
+    "id": "P1-04",
+    "stage": "1.0",
+    "title": "[P1-04] Prove plan approval, QA rejection and one correction offline",
+    "depends_on": [
+      "P1-02",
+      "P1-03"
+    ],
+    "file": "docs/tickets/P1-04-proof-flow.md"
+  },
+  {
+    "id": "P1-05",
+    "stage": "1.0",
+    "title": "[P1-05] Run a capped live OpenRouter proof with per-role model selection",
+    "depends_on": [
+      "P1-04"
+    ],
+    "file": "docs/tickets/P1-05-openrouter.md"
+  },
+  {
+    "id": "P1-06",
+    "stage": "1.1",
+    "title": "[P1-06] Establish application boundaries, configuration and CI",
+    "depends_on": [
+      "P1-05"
+    ],
+    "file": "docs/tickets/P1-06-foundation.md"
+  },
+  {
+    "id": "P1-07",
+    "stage": "1.1",
+    "title": "[P1-07] Persist projects, revisions, jobs, runs and evidence",
+    "depends_on": [
+      "P1-06"
+    ],
+    "file": "docs/tickets/P1-07-postgres.md"
+  },
+  {
+    "id": "P1-08",
+    "stage": "1.1",
+    "title": "[P1-08] Claim queued work and recover expired worker leases",
+    "depends_on": [
+      "P1-07"
+    ],
+    "file": "docs/tickets/P1-08-worker.md"
+  },
+  {
+    "id": "P1-09",
+    "stage": "1.2",
+    "title": "[P1-09] Isolate role prompts, model choices and project context",
+    "depends_on": [
+      "P1-06",
+      "P1-07"
+    ],
+    "file": "docs/tickets/P1-09-context.md"
+  },
+  {
+    "id": "P1-10",
+    "stage": "1.2",
+    "title": "[P1-10] Create dedicated ticket checkouts and guarded file tools",
+    "depends_on": [
+      "P1-06",
+      "P1-07"
+    ],
+    "file": "docs/tickets/P1-10-workspace.md"
+  },
+  {
+    "id": "P1-11",
+    "stage": "1.2",
+    "title": "[P1-11] Implement the trusted Docker check registry",
+    "depends_on": [
+      "P1-03",
+      "P1-10"
+    ],
+    "file": "docs/tickets/P1-11-checks.md"
+  },
+  {
+    "id": "P1-12",
+    "stage": "1.3",
+    "title": "[P1-12] Expose owner authentication and project settings through FastAPI",
+    "depends_on": [
+      "P1-07",
+      "P1-09"
+    ],
+    "file": "docs/tickets/P1-12-projects-api.md"
+  },
+  {
+    "id": "P1-13",
+    "stage": "1.3",
+    "title": "[P1-13] Build Manager chat and whole-plan approval",
+    "depends_on": [
+      "P1-08",
+      "P1-12"
+    ],
+    "file": "docs/tickets/P1-13-planning.md"
+  },
+  {
+    "id": "P1-14",
+    "stage": "1.3",
+    "title": "[P1-14] Enforce ticket transitions and preserve recovery state",
+    "depends_on": [
+      "P1-08",
+      "P1-11",
+      "P1-13"
+    ],
+    "file": "docs/tickets/P1-14-workflow.md"
+  },
+  {
+    "id": "P1-15",
+    "stage": "1.3",
+    "title": "[P1-15] Stream durable run events and usage to the owner",
+    "depends_on": [
+      "P1-08",
+      "P1-12",
+      "P1-14"
+    ],
+    "file": "docs/tickets/P1-15-events.md"
+  },
+  {
+    "id": "P1-16",
+    "stage": "1.4",
+    "title": "[P1-16] Validate GitHub access to the target repository and Project",
+    "depends_on": [
+      "P1-12"
+    ],
+    "file": "docs/tickets/P1-16-github-access.md"
+  },
+  {
+    "id": "P1-17",
+    "stage": "1.4",
+    "title": "[P1-17] Publish approved tickets to Issues and GitHub Projects once",
+    "depends_on": [
+      "P1-13",
+      "P1-16"
+    ],
+    "file": "docs/tickets/P1-17-publish.md"
+  },
+  {
+    "id": "P1-18",
+    "stage": "1.4",
+    "title": "[P1-18] Push a reviewed candidate and open one pull request",
+    "depends_on": [
+      "P1-14",
+      "P1-16",
+      "P1-17"
+    ],
+    "file": "docs/tickets/P1-18-pull-request.md"
+  },
+  {
+    "id": "P1-19",
+    "stage": "1.4",
+    "title": "[P1-19] Implement manual merge and verified automatic merge",
+    "depends_on": [
+      "P1-18"
+    ],
+    "file": "docs/tickets/P1-19-merge.md"
+  },
+  {
+    "id": "P1-20",
+    "stage": "1.5",
+    "title": "[P1-20] Bootstrap the web app and project settings",
+    "depends_on": [
+      "P1-12",
+      "P1-16"
+    ],
+    "file": "docs/tickets/P1-20-web.md"
+  },
+  {
+    "id": "P1-21",
+    "stage": "1.5",
+    "title": "[P1-21] Deliver the Manager chat and editable plan review",
+    "depends_on": [
+      "P1-13",
+      "P1-20"
+    ],
+    "file": "docs/tickets/P1-21-plan-ui.md"
+  },
+  {
+    "id": "P1-22",
+    "stage": "1.5",
+    "title": "[P1-22] Show execution progress, costs and owner actions",
+    "depends_on": [
+      "P1-15",
+      "P1-19",
+      "P1-21"
+    ],
+    "file": "docs/tickets/P1-22-monitor.md"
+  },
+  {
+    "id": "P1-23",
+    "stage": "1.6",
+    "title": "[P1-23] Connect the worker to real adapters and enforce project limits",
+    "depends_on": [
+      "P1-09",
+      "P1-14",
+      "P1-17",
+      "P1-19"
+    ],
+    "file": "docs/tickets/P1-23-autorun.md"
+  },
+  {
+    "id": "P1-24",
+    "stage": "1.6",
+    "title": "[P1-24] Reconcile interruptions and provide owner recovery controls",
+    "depends_on": [
+      "P1-22",
+      "P1-23"
+    ],
+    "file": "docs/tickets/P1-24-recovery.md"
+  },
+  {
+    "id": "P1-25",
+    "stage": "1.7",
+    "title": "[P1-25] Validate the complete workflow in repeatable offline CI",
+    "depends_on": [
+      "P1-24"
+    ],
+    "file": "docs/tickets/P1-25-e2e.md"
+  },
+  {
+    "id": "P1-26",
+    "stage": "1.7",
+    "title": "[P1-26] Run the opt-in live acceptance trial and document local operation",
+    "depends_on": [
+      "P1-25"
+    ],
+    "file": "docs/tickets/P1-26-release.md"
+  }
+]
