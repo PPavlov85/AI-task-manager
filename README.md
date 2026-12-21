@@ -69,3 +69,31 @@ The CLI prints a checkout path and a full two-ticket draft. Enter the displayed 
 - `block` fails the Docker check twice despite scripted QA acceptance. The CLI exits 1 and leaves B waiting.
 
 After both checks pass, inspect the fixture commit with `git show` in the printed checkout. Enter the separate merge phrase containing the commit SHA to fast-forward only the disposable bare remote. Any other answer leaves the commit local. B becomes ready only after the remote reports that SHA. The demo ends there. All role responses are scripted, real model requests are disabled and no workflow state persists across invocations.
+
+## Opt-in OpenRouter proof (P1-05)
+
+Use only a dedicated OpenRouter key, supplied through the local environment. Keep it outside the repository. Even free models require [OpenRouter authentication](https://openrouter.ai/docs/api/reference/authentication). Run from `backend` after the setup and Docker image pull above. The following Bash example uses a subshell and a hidden prompt to keep the key out of shell history. Disable shell tracing first.
+
+```bash
+(
+  set +x
+  read -rsp 'OpenRouter key: ' OPENROUTER_API_KEY
+  echo
+  export OPENROUTER_API_KEY
+  export OPENROUTER_MANAGER_MODEL=google/gemma-4-26b-a4b-it:free
+  export OPENROUTER_ARCHITECT_MODEL=z-ai/glm-5.3:free
+  export OPENROUTER_DEVELOPER_MODEL="$OPENROUTER_MANAGER_MODEL"
+  export OPENROUTER_QA_MODEL="$OPENROUTER_ARCHITECT_MODEL"
+  .venv/bin/task-manager --live --budget-usd 0
+)
+```
+
+With a zero budget the CLI requires explicit `:free` IDs, checks [catalog prices and capabilities](https://openrouter.ai/api/v1/models) before each model request, and sets zero prompt, completion and request price ceilings. Availability can change. If a model disappears, select another compatible free ID. Provider fallback is disabled. A positive budget is a separate paid opt-in and requires a dedicated non-resetting [provider key limit](https://openrouter.ai/docs/api/reference/limits) no larger than the specified cap. Avoid BYOK and shared keys. Provider enforcement governs in-flight costs.
+
+The Manager and Architect run before the first approval prompt. Review the complete two-ticket draft and type its approval phrase to authorize Developer and QA on the synthetic addition task. Inspect the printed checkout and QA evidence before confirming the separate disposable merge. No project files, checkout paths, Git data or raw test logs are sent. The proof sends the synthetic task, structured role outputs, proposed module, test exit code and candidate digest. Treat generated source as untrusted.
+
+Each role prints JSON with its model, request ID, token counts, elapsed milliseconds, HTTP status and reported USD cost. A null cost is unknown and stops the trial. Reconcile ambiguous responses before another invocation. There are at most six inference requests, one output tool per request, no executable agent tools, 1024 generated tokens per call, 30 seconds per role call and 120 seconds total provider time. No automatic retries. CI and normal tests use no live credentials.
+
+### Verification record
+
+The automated four-role trial used mocked HTTP responses, a real Docker test and a local bare Git remote. The test required a passing exit code and a QA verdict citing the exact candidate digest. It also checked the simulated merge. Real-model verification remains pending because the local key was absent. The public catalog listed both example IDs with zero prompt and completion prices at implementation time.
