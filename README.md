@@ -14,8 +14,31 @@ code .
 
 Use [AGENTS.md](AGENTS.md) as the working agreement. Create a feature branch from `develop` for each ticket and open a PR back to `develop`. Leave merging to the owner. Reserve `main` for stable releases.
 
-## First Codex task
+## Local Git fixture (P1-01)
 
-> Read AGENTS.md, docs/architecture.md and docs/tickets/P1-01-cli.md. Implement only P1-01 on feature/p1-01-cli from develop. Run the acceptance checks, show the fixture path and test results, then stop for review. Keep all work offline.
+Use Git 2.28+, Python 3.13 and uv (tested with 0.14.0). From the repository root, install uv locally if needed and run the checks.
 
-Stage 1.0 uses a disposable Git repository. The first four tickets require no API keys. P1-05 is a separate, explicitly enabled live trial. Use a disposable target for the later GitHub integration tests. Keep this controller repository separate from all test targets. Never post credentials, private code or unsanitized test evidence in issues or PRs.
+```sh
+python3.13 -m venv .local/tools
+.local/tools/bin/python -m pip install uv==0.14.0
+export PATH="$PWD/.local/tools/bin:$PATH"
+cd backend
+uv sync --locked
+uv run --locked ruff check .
+uv run --locked ruff format --check .
+uv run --locked mypy src tests
+uv run --locked pytest -q
+```
+
+After setup the fixture needs no network, accounts or API keys. Run from `backend`.
+
+```sh
+checkout=$(uv run --locked task-manager)
+echo "$checkout"
+code "$checkout"
+.venv/bin/python -m pytest -q "$checkout/test_acceptance.py"
+```
+
+The last command intentionally exits 1 with one failure in `test_add`. The initial module subtracts, so `add(2, 3)` returns -1 instead of 5. The backend tests verify this baseline on two independent runs.
+
+Each invocation creates a private temporary directory containing `checkout` and a bare `origin.git` with the same initial commit on `develop`. Use `--destination PATH` to place the unique run under a new or empty directory. Failed setup removes only the generated run. Successful runs remain for inspection until temporary storage is cleared or you manually delete that run directory. Keep fixtures outside the controller repository.
