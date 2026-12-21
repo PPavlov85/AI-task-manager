@@ -16,7 +16,7 @@ Use [AGENTS.md](AGENTS.md) as the working agreement. Create a feature branch fro
 
 ## Local Git fixture (P1-01)
 
-Use Git 2.28+, Python 3.13 and uv (tested with 0.14.0). From the repository root, install uv locally if needed and run the checks.
+Use Git, Python 3.13 and uv (tested with 0.14.0). From the repository root, install uv locally if needed and run the checks.
 
 ```sh
 python3.13 -m venv .local/tools

@@ -34,8 +34,10 @@ def create_fixture(destination: Path | None = None) -> Path:
     checkout = run / "checkout"
     remote = run / "origin.git"
     try:
-        git(run, "init", "--bare", "-b", "develop", str(remote))
-        git(run, "init", "-b", "develop", str(checkout))
+        git(run, "init", "--bare", str(remote))
+        git(run, "init", str(checkout))
+        for repository in (remote, checkout):
+            git(repository, "symbolic-ref", "HEAD", "refs/heads/develop")
         git(checkout, "config", "user.name", "Fixture")
         git(checkout, "config", "user.email", "fixture@example.invalid")
         (checkout / "calculator.py").write_text("def add(a, b):\n    return a - b\n")
