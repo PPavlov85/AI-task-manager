@@ -19,3 +19,6 @@ dev = ["pytest", "ruff", "mypy"]
 
 [tool.mypy]
 strict = true
+
+[tool.pytest.ini_options]
+markers = ["docker: requires a local Docker daemon and preloaded fixture image"]

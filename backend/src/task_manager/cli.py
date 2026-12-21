@@ -5,6 +5,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from task_manager.adapters.workspace.fixture import ACCEPTANCE, TEST
+
 
 def git(cwd: Path, *args: str) -> None:
     # Ignore inherited repository paths, hooks and global URL rewrites.
@@ -41,10 +43,7 @@ def create_fixture(destination: Path | None = None) -> Path:
         git(checkout, "config", "user.name", "Fixture")
         git(checkout, "config", "user.email", "fixture@example.invalid")
         (checkout / "calculator.py").write_text("def add(a, b):\n    return a - b\n")
-        (checkout / "test_acceptance.py").write_text(
-            "from calculator import add\n\n\n"
-            "def test_add():\n    assert add(2, 3) == 5\n"
-        )
+        (checkout / TEST).write_bytes(ACCEPTANCE)
         git(checkout, "add", "calculator.py", "test_acceptance.py")
         git(checkout, "commit", "-m", "Record failing addition baseline")
         git(checkout, "remote", "add", "origin", str(remote))

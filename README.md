@@ -16,7 +16,7 @@ Use [AGENTS.md](AGENTS.md) as the working agreement. Create a feature branch fro
 
 ## Local Git fixture (P1-01)
 
-Use Git, Python 3.13 and uv (tested with 0.14.0). From the repository root, install uv locally if needed and run the checks.
+Full verification requires a local Linux Docker daemon and the pinned image below. Use Git, Python 3.13 and uv (tested with 0.14.0). From the repository root, install uv locally if needed and run the checks.
 
 ```sh
 python3.13 -m venv .local/tools
@@ -27,6 +27,7 @@ uv sync --locked
 uv run --locked ruff check .
 uv run --locked ruff format --check .
 uv run --locked mypy src tests
+docker pull python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 uv run --locked pytest -q
 ```
 
@@ -42,3 +43,11 @@ code "$checkout"
 The last command intentionally exits 1 with one failure in `test_add`. The initial module subtracts, so `add(2, 3)` returns -1 instead of 5. The backend tests verify this baseline on two independent runs.
 
 Each invocation creates a private temporary directory containing `checkout` and a bare `origin.git` with the same initial commit on `develop`. Use `--destination PATH` to place the unique run under a new or empty directory. Failed setup removes only the generated run. Successful runs remain for inspection until temporary storage is cleared or you manually delete that run directory. Keep fixtures outside the controller repository.
+
+## Isolated fixture verification (P1-03)
+
+From `backend`, run `uv run --locked pytest -v tests/test_runner.py`. The Docker tests require the image in the local daemon cache. The runner never pulls images. Use a local Unix socket via `DOCKER_HOST` for rootless Docker. The runner uses an empty Docker client configuration to exclude saved credentials and proxy settings.
+
+The controller supplies a dedicated checkout and the expected identity from `capture`. Only `calculator.py` can be replaced. Keep the checkout exclusive during the preimage check and atomic replacement. Pass the returned frozen candidate to both checks so later edits cannot change the QA input.
+
+The runner calls the fixed Python acceptance function directly as UID 65534. It mounts just the two fixture files read-only, with networking disabled and temporary space in memory. The result includes a SHA-256 identity over the fixed test and module, exit code, first 8192 combined output bytes and timeout flag. A timeout defaults to 10 seconds and returns code 124. Use this proof only with the controlled fixture. Code under test shares the interpreter with the assertion and could interfere with it.
