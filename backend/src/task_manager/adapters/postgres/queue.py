@@ -104,7 +104,10 @@ async def pause_claim(db: AsyncEngine, claim: Claim, reason: str) -> bool:
         if not run:
             return False
         await conn.execute(
-            text("UPDATE ticket_runs SET state='paused' WHERE id=:run"),
+            text("""UPDATE ticket_runs SET state='paused',resume_state=state,
+                 reason='uncertain',workflow_version=workflow_version+1
+                 WHERE id=:run AND released_at IS NULL
+                 AND lower(state) NOT IN ('blocked','paused','cancelled')"""),
             {"run": run},
         )
     return True

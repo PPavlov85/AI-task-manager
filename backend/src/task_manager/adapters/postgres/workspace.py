@@ -44,6 +44,9 @@ class WorkspaceStore:
                   AND j.lease_owner=:owner AND j.generation=:generation
                   AND j.state='running' AND j.lease_until>clock_timestamp()
                   AND r.released_at IS NULL AND lower(r.state) NOT IN ('paused','blocked','cancelled')
+                  AND i.workflow_version=r.workflow_version
+                  AND EXISTS (SELECT FROM plan_revisions v WHERE v.project_id=r.project_id
+                      AND v.revision=r.revision AND v.status='approved')
                   AND i.id=:invocation AND i.attempt=(SELECT max(attempt) FROM attempts WHERE run_id=r.id)
                   AND (SELECT approved FROM approvals WHERE project_id=r.project_id
                       AND revision=r.revision AND run_id IS NULL ORDER BY id DESC LIMIT 1) IS TRUE
