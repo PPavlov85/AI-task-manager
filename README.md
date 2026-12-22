@@ -272,3 +272,16 @@ Use the authenticated API above under `/api/v1/projects/{project_id}`. Send the 
 - POST `/plans/{revision}/approve` or `/plans/{revision}/refuse` with just `expected_version`. Only approval of the current draft queues a publication job.
 
 The default offline PydanticAI script treats each requirement line as a ticket. It sends the Manager brief to the Architect without remote inference. Review and refine the draft before approval. Publication jobs are durable in PostgreSQL. GitHub dispatch and ticket scheduling are separate integration steps.
+
+### Ticket workflow (P1-14)
+
+The PostgreSQL `Execution` adapter claims the first eligible ticket in plan order. It requires the latest approved revision, a completed publication job (`done`), an Issue and Project item on every ticket, merged dependencies and a nonempty trusted `role_policy.checks` list of registered check IDs. A new project stays idle until these prerequisites are configured.
+
+Each transition takes the previously read run snapshot. A stale snapshot or an inapplicable event returns `None`. Reload with `get(run_id)` before acting again. Only confirmation of the reviewed merge releases the slot. Infrastructure faults, cancellation and uncertain outcomes retain the slot until owner resolution. If a PR drifts, restore the reviewed head and recheck against the refreshed base, or use the remaining correction for new code.
+
+The workflow accepts GitHub observations through an interface. The PostgreSQL test supplies scripted observations and runner evidence. Live publication, PR creation and merge dispatch are separate tickets.
+
+```bash
+cd backend
+uv run --locked pytest -q tests/test_postgres.py::test_workflow
+```

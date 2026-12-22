@@ -26,7 +26,7 @@ class ContextStore:
             row = (
                 await conn.execute(
                     text("""
-                SELECT r.revision,r.ticket_id,r.context_snapshot,p.models,p.role_policy,
+                SELECT r.workflow_version,r.revision,r.ticket_id,r.context_snapshot,p.models,p.role_policy,
                        t.description,t.acceptance_criteria,t.decisions,t.selected_files
                 FROM ticket_runs r JOIN projects p ON p.id=r.project_id
                 JOIN tickets t USING(project_id, revision, ticket_id)
@@ -108,7 +108,7 @@ class ContextStore:
                         'check',c.check_id,'image',c.image_digest,'outcome',c.outcome,'digest',c.output_digest,
                         'timeout',c.timed_out,'output',c.output)::text
                     FROM checks c JOIN attempts a ON a.id=c.attempt_id
-                    WHERE a.run_id=:run AND a.attempt=:attempt
+                    WHERE a.run_id=:run AND a.attempt=:attempt AND c.id>(SELECT check_floor FROM ticket_runs WHERE id=:run)
                     ORDER BY c.id DESC LIMIT 4"""),
                             vars(request),
                         )
@@ -126,8 +126,8 @@ class ContextStore:
             invocation = await conn.scalar(
                 text("""
                 INSERT INTO role_invocations(project_id,revision,ticket_id,run_id,attempt,role,
-                   requested_model,prompt_version,policy_version,context_digest,tools)
-                VALUES (:project,:revision,:ticket,:run,:attempt,:role,:model,:prompt,:policy,:digest,CAST(:tools AS jsonb))
+                   requested_model,prompt_version,policy_version,context_digest,tools,workflow_version)
+                VALUES (:project,:revision,:ticket,:run,:attempt,:role,:model,:prompt,:policy,:digest,CAST(:tools AS jsonb),:version)
                 RETURNING id"""),
                 {
                     **vars(request),
@@ -138,6 +138,7 @@ class ContextStore:
                     "policy": context.policy_version,
                     "digest": digest(context.payload),
                     "tools": encode(context.tools),
+                    "version": row.workflow_version,
                 },
             )
             return int(invocation), context

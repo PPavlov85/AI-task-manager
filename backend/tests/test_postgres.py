@@ -21,14 +21,17 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from task_manager.adapters.agents.context import RoleGateway
 from task_manager.adapters.postgres import engine
 from task_manager.adapters.postgres.context import ContextStore
+from task_manager.adapters.postgres.execution import Execution
 from task_manager.adapters.postgres.queue import PostgresQueue
 from task_manager.adapters.postgres.workspace import WorkspaceStore
+from task_manager.adapters.runner.registry import PROFILES
 from task_manager.adapters.workspace import files
 from task_manager.adapters.workspace.checkout import Checkout
 from task_manager.adapters.workspace.worker import LocalTool
 from task_manager.api import create_app
 from task_manager.application.context import Request, digest, invoke
-from task_manager.application.worker import leased
+from task_manager.application.execution import Pull, Run, reconcile
+from task_manager.application.worker import Claim, leased
 from task_manager.cli import create_fixture
 
 IMAGE = (
@@ -776,3 +779,162 @@ async def planning_scenario(
             await conn.scalar(text("SELECT count(*) FROM approvals WHERE approved"))
             == 1
         )
+
+
+@pytest.mark.docker
+def test_workflow(disposable_url: URL) -> None:
+    asyncio.run(workflow_scenario(disposable_url))
+
+
+class ScriptGitHub:
+    def __init__(self, pull: Pull):
+        self.pull = pull
+
+    async def inspect(self, run: Run) -> Pull:
+        return self.pull
+
+
+def require(run: Run | None, state: str) -> Run:
+    assert run and run.state == state
+    return run
+
+
+async def evidence(db: AsyncEngine, r: Run, outcome: str = "passed") -> None:
+    async with db.begin() as c:
+        await c.execute(
+            text("""INSERT INTO checks(attempt_id,candidate_sha,check_id,image_digest,exit_code,
+            output_digest,outcome,timed_out,output)
+            SELECT id,candidate_sha,'python.syntax',:image,:exit,:digest,:outcome,false,''
+            FROM attempts WHERE run_id=:id AND attempt=:attempt"""),
+            {
+                "image": PROFILES["python.syntax"].image.split("@")[1],
+                "exit": int(outcome != "passed"),
+                "digest": "0" * 64,
+                "outcome": outcome,
+                "id": r.id,
+                "attempt": r.corrections + 1,
+            },
+        )
+
+
+async def workflow_scenario(url: URL) -> None:
+    db = engine(url)
+    try:
+        async with db.begin() as c:
+            await c.run_sync(migrate, "head")
+            await c.execute(
+                text("""
+                INSERT INTO projects(repository_id,target_branch,role_policy)
+                    VALUES(17,'develop','{"checks":["python.syntax"]}');
+                INSERT INTO plan_revisions(project_id,revision,status) VALUES(1,1,'approved');
+                INSERT INTO approvals(project_id,revision,approved) VALUES(1,1,true);
+                INSERT INTO publication_jobs(project_id,revision) VALUES(1,1);
+                INSERT INTO tickets(project_id,revision,ticket_id,position,description,acceptance_criteria,issue_id)
+                    VALUES (1,1,'B',1,'second','[]',2),(1,1,'A',2,'first','[]',1),(1,1,'C',3,'third','[]',3);
+                INSERT INTO dependencies VALUES(1,1,'B','A')
+            """)
+            )
+        store = Execution(db)
+        base, head, other = "a" * 40, "b" * 40, "c" * 40
+        assert await store.claim(1, base) is None
+        async with db.begin() as c:
+            await c.execute(text("UPDATE publication_jobs SET state='done'"))
+        assert await store.claim(1, base) is None
+        async with db.begin() as c:
+            await c.execute(
+                text("UPDATE tickets SET board_item_id=ticket_id WHERE project_id=1")
+            )
+        claims = await asyncio.gather(store.claim(1, base), store.claim(1, base))
+        assert claims.count(None) == 1
+        run = require(claims[0] or claims[1], "developing")
+        assert run.ticket == "A"
+        gh = ScriptGitHub(Pull(17, 42, "develop", base, head, "open", green=True))
+        assert await reconcile(store, gh, run) is None
+        for reason in ("cancelled", "uncertain", "infrastructure"):
+            paused = require(await store.pause(run, reason), "paused")
+            assert await store.claim(1, base) is None
+            assert await store.freeze(run, head) is None
+            run = require(await store.owner_resume(paused), "developing")
+        r = require(await store.freeze(run, head), "verifying")
+        assert await store.verify(r, head, "accept") is None
+        await evidence(db, r, "infrastructure")
+        paused = require(await store.verify(r, head), "paused")
+        assert paused.corrections == 0
+        r = require(await store.owner_resume(paused), "verifying")
+        await evidence(db, r)
+        assert await store.verify(r, head) is None
+        assert await store.verify(r, other, "accept") is None
+        assert await store.claim(1, base) is None
+        pending = require(await store.verify(r, head, "accept"), "pr_pending")
+        waiting = require(await reconcile(store, gh, pending), "awaiting_merge")
+        assert await reconcile(store, gh, waiting) is None
+        assert await store.approve(waiting, other) is None
+        approved = require(await store.approve(waiting, head), "awaiting_merge")
+        confirming = require(await reconcile(store, gh, approved), "confirming")
+        gh.pull = replace(gh.pull, head=other)
+        drift = require(await reconcile(store, gh, confirming), "blocked")
+        assert drift.approval is None
+        r = require(await store.owner_rebase(drift, base), "verifying")
+        await evidence(db, r)
+        pending = require(await store.verify(r, head, "accept"), "pr_pending")
+        gh.pull = replace(gh.pull, head=head)
+        waiting = require(await reconcile(store, gh, pending), "awaiting_merge")
+        approved = require(await store.approve(waiting, head), "awaiting_merge")
+        gh.pull = replace(gh.pull, base=other)
+        drift = require(await reconcile(store, gh, approved), "blocked")
+        assert drift.approval is None
+        assert await store.claim(1, base) is None
+        r = require(await store.owner_rebase(drift, other), "verifying")
+        assert await store.verify(r, head, "accept") is None
+        await evidence(db, r)
+        pending = require(await store.verify(r, head, "accept"), "pr_pending")
+        waiting = require(await reconcile(store, gh, pending), "awaiting_merge")
+        async with db.begin() as c:
+            await c.execute(
+                text("UPDATE projects SET merge_mode='automatic' WHERE id=1")
+            )
+        assert await reconcile(store, gh, waiting) is None
+        gh.pull = replace(gh.pull, enforced=True)
+        assert await reconcile(store, gh, waiting) is None
+        gh.pull = replace(gh.pull, current=True, green=False)
+        assert await reconcile(store, gh, waiting) is None
+        gh.pull = replace(gh.pull, green=True)
+        confirming = require(await reconcile(store, gh, waiting), "confirming")
+        assert await reconcile(store, gh, confirming) is None
+        assert await store.claim(1, other) is None
+        gh.pull = replace(gh.pull, state="merged", number=99)
+        assert await reconcile(store, gh, confirming) is None
+        gh.pull = replace(gh.pull, number=42)
+        require(await reconcile(store, gh, confirming), "merged")
+        assert await reconcile(store, gh, confirming) is None
+        run = require(await store.claim(1, other), "developing")
+        assert run.ticket == "B"
+        r = require(await store.freeze(run, head), "verifying")
+        await evidence(db, r, "failed")
+        results = await asyncio.gather(store.verify(r, head), store.verify(r, head))
+        assert results.count(None) == 1
+        fix = require(results[0] or results[1], "developing")
+        assert fix.corrections == 1 and fix.head is None
+        retry = require(await store.freeze(fix, base), "verifying")
+        await evidence(db, retry)
+        blocked = require(await store.verify(retry, base, "reject"), "blocked")
+        await db.dispose()
+        store = Execution(db)
+        assert await store.get(blocked.id) == blocked
+        assert await store.owner_resume(blocked) is None
+        assert await store.claim(1, other) is None
+        assert await store.verify(retry, base, "accept") is None
+        async with db.begin() as c:
+            await c.execute(
+                text("""INSERT INTO jobs(run_id,state,lease_owner,lease_until)
+                VALUES(:id,'running','late',now()+interval '1 minute')"""),
+                {"id": blocked.id},
+            )
+        queue = PostgresQueue(db, 10)
+
+        assert await queue.pause(
+            Claim(1, blocked.id, 1, "late", 0, "unconfigured", None), "late"
+        )
+        assert await store.get(blocked.id) == blocked
+    finally:
+        await db.dispose()
