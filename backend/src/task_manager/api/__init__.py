@@ -19,7 +19,7 @@ from starlette.middleware.base import RequestResponseEndpoint
 
 from task_manager.adapters.agents.planning import OfflinePlanning
 from task_manager.adapters.github import PreflightError, Target, preflight
-from task_manager.adapters.postgres import development_engine, events
+from task_manager.adapters.postgres import development_engine, events, monitor
 from task_manager.adapters.postgres.planning import command, read, workspace
 from task_manager.adapters.postgres.projects import Conflict, projects, save
 from task_manager.application.context import Gateway
@@ -281,6 +281,19 @@ def create_app(
     gateway = planner or OfflinePlanning()
     base = PREFIX + "/projects/{project_id}"
     plan_path = base + "/plans/{revision}"
+
+    @app.get(base + "/monitor", response_model=monitor.Monitor)
+    async def execution_status(project_id: ProjectId) -> dict[str, Any]:
+        return await monitor.snapshot(db, project_id)
+
+    @app.post(base + "/runs/{run_id}/actions")
+    async def run_action(
+        project_id: ProjectId, run_id: ProjectId, key: Key, body: monitor.Decision
+    ) -> Response:
+        try:
+            return JSONResponse(await monitor.act(db, project_id, run_id, key, body))
+        except PermissionError:
+            return error(503)
 
     @app.get(base + "/planning", response_model=PlanningView)
     async def planning(project_id: ProjectId) -> dict[str, Any]:

@@ -1,0 +1,251 @@
+"""A consistent, project-scoped snapshot and versioned owner decisions."""
+
+import os
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Literal
+
+import httpx
+from pydantic import BaseModel, Field
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from task_manager.adapters.github.merge import GitHubMerge
+from task_manager.adapters.github.pulls import Drift
+from task_manager.adapters.postgres.events import REASONS, STATES, summary
+from task_manager.adapters.postgres.execution import Execution, load, locked, move
+from task_manager.adapters.postgres.merge import merge
+from task_manager.adapters.postgres.projects import Conflict, remember, replay
+from task_manager.adapters.postgres.pulls import candidate
+from task_manager.adapters.runner.registry import PROFILES
+from task_manager.application.context import digest, encode
+from task_manager.application.contracts import Contract
+
+
+class Activity(BaseModel):
+    sequence: int
+    time: datetime
+    kind: str
+    job_id: str | None = None
+    state: str | None = None
+    reason: str | None = None
+    role: str | None = None
+    cost_usd: str | None = None
+
+
+class CheckResult(BaseModel):
+    name: str
+    outcome: str
+
+
+class RunView(BaseModel):
+    id: int
+    version: int
+    revision: int
+    ticket: str
+    description: str
+    issue: int | None
+    pr: int | None
+    state: str
+    reason: str | None
+    role: str | None
+    attempt: int
+    head: str | None
+    diff: dict[str, int] | None
+    checks: list[CheckResult]
+    qa: str | None
+    approved: bool
+    expired: bool
+    active: bool
+    resumable: bool
+
+
+class Monitor(BaseModel):
+    timeline: list[Activity]
+    known: str | None
+    unknown: int
+    run: RunView | None
+
+
+class Decision(Contract):
+    action: Literal["pause", "cancel", "resolve", "merge"]
+    expected_version: int = Field(ge=0)
+    head: str | None = Field(default=None, pattern="^[a-f0-9]{40}$")
+
+
+ACTIVE = ("developing", "verifying", "pr_pending", "awaiting_merge")
+
+
+async def snapshot(db: AsyncEngine, project: int) -> dict[str, Any]:
+    async with db.begin() as c:
+        await c.execute(
+            text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        )
+        params = {"p": project}
+        if not await c.scalar(text("SELECT id FROM projects WHERE id=:p"), params):
+            raise Conflict
+        events = (
+            await c.execute(
+                text("""SELECT sequence,kind,payload,created_at FROM events
+            WHERE project_id=:p AND kind IN ('job','usage') ORDER BY sequence DESC LIMIT 100"""),
+                params,
+            )
+        ).all()
+        timeline = [
+            {
+                "sequence": e.sequence,
+                "time": e.created_at,
+                "kind": e.kind,
+                **summary(e.kind, e.payload),
+            }
+            for e in events
+            if isinstance(e.payload, dict)
+        ]
+        costs = (
+            await c.execute(
+                text("""SELECT sum(cost_usd)::text AS known,count(*) FILTER(WHERE cost_usd IS NULL) AS unknown
+            FROM provider_usage WHERE project_id=:p"""),
+                params,
+            )
+        ).one()
+        result: dict[str, Any] = {
+            "timeline": timeline,
+            "known": costs.known,
+            "unknown": costs.unknown,
+            "run": None,
+        }
+        row = (
+            await c.execute(
+                text("""
+            SELECT r.id,r.revision,r.workflow_version,r.state,r.reason,r.resume_state,r.ticket_id,r.pr_number,
+                r.corrections+1 attempt,r.approved_sha,r.released_at,r.checkout_path,r.check_floor,
+                a.id attempt_id,a.candidate_sha,a.diff_summary,t.issue_number,t.description,
+                (SELECT role FROM role_invocations WHERE run_id=r.id AND workflow_version=r.workflow_version
+                    ORDER BY id DESC LIMIT 1) AS role,
+                (SELECT verdict FROM reviews WHERE attempt_id=a.id AND candidate_sha=a.candidate_sha ORDER BY id DESC LIMIT 1) AS verdict,
+                (v.status='approved' AND (SELECT approved FROM approvals WHERE project_id=:p
+                    AND revision=r.revision AND run_id IS NULL ORDER BY id DESC LIMIT 1)) AS approved
+            FROM ticket_runs r JOIN tickets t USING(project_id,revision,ticket_id)
+            JOIN plan_revisions v USING(project_id,revision)
+            JOIN attempts a ON a.run_id=r.id AND a.attempt=r.corrections+1
+            WHERE r.project_id=:p AND r.target_branch IS NOT NULL
+            ORDER BY (r.released_at IS NULL) DESC,r.id DESC LIMIT 1
+        """),
+                params,
+            )
+        ).one_or_none()
+        if not row:
+            return result
+        checks = (
+            await c.execute(
+                text("""SELECT DISTINCT ON(check_id) check_id,outcome FROM checks
+            WHERE attempt_id=:id AND id>:floor AND candidate_sha=:head ORDER BY check_id,id DESC"""),
+                {
+                    "id": row.attempt_id,
+                    "head": row.candidate_sha,
+                    "floor": row.check_floor,
+                },
+            )
+        ).all()
+        expired = not row.approved or row.reason == "drift"
+        if row.state == "awaiting_merge" and not expired:
+            current = await load(c, row.id)
+            if current is None or not row.checkout_path:
+                expired = True
+            else:
+                try:
+                    await candidate(c, current, Path(row.checkout_path).parent)
+                except (Drift, TypeError, KeyError):
+                    expired = True
+        result["run"] = {
+            "id": row.id,
+            "version": row.workflow_version,
+            "revision": row.revision,
+            "ticket": row.ticket_id,
+            "description": row.description,
+            "issue": row.issue_number,
+            "pr": row.pr_number,
+            "state": row.state if row.state in STATES else "unknown",
+            "reason": row.reason if row.reason in REASONS else None,
+            "role": row.role,
+            "attempt": row.attempt,
+            "head": row.candidate_sha,
+            "diff": row.diff_summary,
+            "checks": [
+                {"name": x.check_id, "outcome": x.outcome}
+                for x in checks
+                if x.check_id in PROFILES
+            ],
+            "qa": row.verdict,
+            "approved": bool(
+                row.approved_sha and row.approved_sha == row.candidate_sha
+            ),
+            "expired": expired,
+            "active": row.released_at is None and bool(row.approved),
+            "resumable": row.resume_state in ACTIVE and row.state == "paused",
+        }
+        return result
+
+
+async def act(
+    db: AsyncEngine, project: int, run_id: int, key: str, body: Decision
+) -> dict[str, Any]:
+    fingerprint = digest(encode(["monitor", project, run_id, body.model_dump()]))
+    async with db.begin() as conn:
+        previous = await replay(conn, key, fingerprint)
+        if previous is not None:
+            return previous
+    r = await Execution(db).get(run_id)
+    if not r or r.project != project:
+        raise Conflict
+    async with locked(db, r, *ACTIVE, "paused") as c:
+        if not c:
+            raise Conflict
+        previous = await replay(c, key, fingerprint)
+        if previous is not None:
+            return previous
+        if r.version != body.expected_version or body.head != r.head:
+            raise Conflict
+        if body.action == "merge":
+            if r.state != "awaiting_merge" or not r.head:
+                raise Conflict
+            github = await c.scalar(
+                text("SELECT github FROM projects WHERE id=:p"), {"p": project}
+            )
+            if not github:
+                raise Conflict
+            name = (
+                "TASK_MANAGER_GITHUB_INSTALLATION_TOKEN"
+                if github["owner_type"] == "organization"
+                else "TASK_MANAGER_GITHUB_USER_TOKEN"
+            )
+            token = os.environ.get(name, "")
+            if not token or not token.isascii() or not token.isprintable():
+                raise PermissionError
+        elif body.action == "resolve":
+            if r.state != "paused" or r.resume not in ACTIVE:
+                raise Conflict
+            await move(c, r, r.resume)
+        elif r.state in ACTIVE:
+            await move(
+                c, r, "paused", "cancelled" if body.action == "cancel" else "owner"
+            )
+        else:
+            raise Conflict
+        receipt = await remember(c, key, fingerprint, {"accepted": True})
+    if body.action == "merge":
+        async with httpx.AsyncClient(
+            base_url="https://api.github.com",
+            headers={"Authorization": "Bearer " + token},
+            timeout=20,
+            trust_env=False,
+            follow_redirects=False,
+        ) as client:
+            await merge(
+                db,
+                r.id,
+                GitHubMerge(client, github["owner"], github["repository"]),
+                r.head,
+                expected=r,
+            )
+    return receipt

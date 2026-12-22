@@ -85,10 +85,17 @@ async def finish(db: AsyncEngine, r: Run, node: str, commit: str) -> Run | None:
 
 
 async def merge(
-    db: AsyncEngine, run_id: int, api: GitHubMerge, approve: str | None = None
+    db: AsyncEngine,
+    run_id: int,
+    api: GitHubMerge,
+    approve: str | None = None,
+    *,
+    expected: Run | None = None,
 ) -> Run | None:
     store = Execution(db)
     r = await store.get(run_id)
+    if expected is not None and r != expected:
+        return None
     if not r or r.state not in ("awaiting_merge", "confirming"):
         return r
     try:

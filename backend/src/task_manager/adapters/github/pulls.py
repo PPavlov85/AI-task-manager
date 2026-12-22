@@ -50,7 +50,9 @@ class Remote:
     node: str | None = None
 
 
-def validate_tree(path: Path, review: Review, allowed: frozenset[str]) -> None:
+def validate_tree(
+    path: Path, review: Review, allowed: frozenset[str]
+) -> dict[str, int]:
     if files.git(path, "rev-list", "--parents", "-1", review.head).decode().split() != [
         review.head,
         review.base,
@@ -72,6 +74,7 @@ def validate_tree(path: Path, review: Review, allowed: frozenset[str]) -> None:
     if not raw:
         raise Drift
     entries = raw.rstrip(b"\0").split(b"\0")
+    counts = {"A": 0, "M": 0, "D": 0}
     for metadata, name in zip(entries[::2], entries[1::2], strict=True):
         old, new, _, blob, change = metadata.decode().split()
         filename = name.decode()
@@ -84,10 +87,13 @@ def validate_tree(path: Path, review: Review, allowed: frozenset[str]) -> None:
             or change not in ("M", "A", "D")
         ):
             raise Drift
+        counts[change] += 1
         if change != "D":
             if int(files.git(path, "cat-file", "-s", blob)) > files.LIMIT:
                 raise Drift
             files.document(files.git(path, "cat-file", "blob", blob))
+
+    return {"added": counts["A"], "modified": counts["M"], "deleted": counts["D"]}
 
 
 def push(
