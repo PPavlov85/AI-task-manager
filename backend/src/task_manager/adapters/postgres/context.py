@@ -32,6 +32,8 @@ class ContextStore:
                 JOIN tickets t USING(project_id, revision, ticket_id)
                 JOIN attempts a ON a.run_id=r.id AND a.attempt=:attempt
                 WHERE r.project_id=:project AND r.id=:run AND r.released_at IS NULL AND lower(r.state) NOT IN ('paused','blocked','cancelled')
+                  AND EXISTS (SELECT FROM plan_revisions v WHERE v.project_id=r.project_id
+                      AND v.revision=r.revision AND v.status='approved')
                   AND (SELECT approved FROM approvals
                        WHERE project_id=r.project_id AND revision=r.revision AND run_id IS NULL
                        ORDER BY id DESC LIMIT 1) IS TRUE

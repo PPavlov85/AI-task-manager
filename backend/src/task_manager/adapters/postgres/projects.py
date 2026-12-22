@@ -3,7 +3,7 @@ import json
 from typing import Any
 
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 COLUMNS = "id,repository_id,target_branch,board_id,models,merge_mode,version"
 
@@ -18,29 +18,45 @@ async def projects(db: AsyncEngine) -> list[dict[str, Any]]:
         return [dict(row) for row in rows.mappings()]
 
 
+async def replay(conn: AsyncConnection, key: str, digest: str) -> dict[str, Any] | None:
+    # Serialize retries even before a project exists. Different keys race
+    # through the unique repository constraint or version predicate.
+    await conn.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"), {"key": key}
+    )
+    previous = (
+        await conn.execute(
+            text("SELECT digest,result FROM project_requests WHERE request_key=:key"),
+            {"key": key},
+        )
+    ).one_or_none()
+    if previous:
+        if previous.digest != digest:
+            raise Conflict
+        return dict(previous.result)
+    return None
+
+
+async def remember(
+    conn: AsyncConnection, key: str, digest: str, result: dict[str, Any]
+) -> dict[str, Any]:
+    await conn.execute(
+        text("""INSERT INTO project_requests(request_key,digest,result)
+        VALUES (:key,:digest,CAST(:result AS jsonb))"""),
+        {"key": key, "digest": digest, "result": json.dumps(result)},
+    )
+    return result
+
+
 async def save(
     db: AsyncEngine, key: str, project_id: int | None, values: dict[str, Any]
 ) -> dict[str, Any]:
     payload = json.dumps([project_id, values], sort_keys=True).encode()
     digest = hashlib.sha256(payload).hexdigest()
     async with db.begin() as conn:
-        # Serialize retries even before a project exists. Different keys race
-        # through the unique repository constraint or version predicate.
-        await conn.execute(
-            text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"), {"key": key}
-        )
-        previous = (
-            await conn.execute(
-                text(
-                    "SELECT digest,result FROM project_requests WHERE request_key=:key"
-                ),
-                {"key": key},
-            )
-        ).one_or_none()
-        if previous:
-            if previous.digest != digest:
-                raise Conflict
-            return dict(previous.result)
+        previous = await replay(conn, key, digest)
+        if previous is not None:
+            return previous
         if project_id is None:
             if values["expected_version"] != 0:
                 raise Conflict
@@ -68,9 +84,4 @@ async def save(
         if row is None:
             raise Conflict
         result = dict(row)
-        await conn.execute(
-            text("""INSERT INTO project_requests(request_key,digest,result)
-            VALUES (:key,:digest,CAST(:result AS jsonb))"""),
-            {"key": key, "digest": digest, "result": json.dumps(result)},
-        )
-        return result
+        return await remember(conn, key, digest, result)

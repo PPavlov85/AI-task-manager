@@ -262,3 +262,13 @@ GET `/openapi.json` for schemas and GET `/projects` for current versions. Supply
 ```
 
 PUT `/projects/{project_id}` replaces settings. Omit repository_id and use the current version. Omitted merge_mode defaults to manual. Choosing automatic records a preference only. Registration checks formats locally. Remote existence, permissions, model availability and merge enforcement belong to later integrations.
+
+### Manager chat and plan review (P1-13)
+
+Use the authenticated API above under `/api/v1/projects/{project_id}`. Send the current project `expected_version` and a new idempotency key with each write. Each successful command returns the new project version, plan revision and status. On HTTP 409, reload the project and revision before deciding again.
+
+- POST `/messages` with `message` to create a draft. GET `/messages` returns the owner and Manager turns and latest revision number.
+- GET `/plans/{revision}` to review the ordered tickets. PUT the complete edited `tickets` list plus `expected_version` to the latest revision. This creates a new draft and pauses queued publication and ready work. Prior ticket content stays available.
+- POST `/plans/{revision}/approve` or `/plans/{revision}/refuse` with just `expected_version`. Only approval of the current draft queues a publication job.
+
+The default offline PydanticAI script treats each requirement line as a ticket. It sends the Manager brief to the Architect without remote inference. Review and refine the draft before approval. Publication jobs are durable in PostgreSQL. GitHub dispatch and ticket scheduling are separate integration steps.

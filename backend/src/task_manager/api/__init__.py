@@ -12,10 +12,16 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.middleware.base import RequestResponseEndpoint
 
+from task_manager.adapters.agents.planning import OfflinePlanning
 from task_manager.adapters.postgres import development_engine
+from task_manager.adapters.postgres.planning import command, read
 from task_manager.adapters.postgres.projects import Conflict, projects, save
+from task_manager.application.context import Gateway
+from task_manager.application.planning import Edit, Message, Version
 from task_manager.settings import load_settings
 
+ProjectId = Annotated[int, Path(gt=0, le=2**63 - 1)]
+Revision = Annotated[int, Path(gt=0, le=2**31 - 1)]
 PREFIX = "/api/v1"
 TTL = 3600
 MAX_ID = 2**63 - 1
@@ -73,7 +79,9 @@ def error(status: int) -> JSONResponse:
     return JSONResponse({"detail": "Request rejected"}, status_code=status)
 
 
-def create_app(db: AsyncEngine, owner: str, port: int = 8000) -> FastAPI:
+def create_app(
+    db: AsyncEngine, owner: str, port: int = 8000, planner: Gateway | None = None
+) -> FastAPI:
     if (
         len(owner) < 32
         or not owner.isascii()
@@ -145,6 +153,38 @@ def create_app(db: AsyncEngine, owner: str, port: int = 8000) -> FastAPI:
         key: Key,
     ) -> dict[str, Any]:
         return await save(db, key, project_id, command.model_dump())
+
+    gateway = planner or OfflinePlanning()
+    base = PREFIX + "/projects/{project_id}"
+    plan_path = base + "/plans/{revision}"
+
+    @app.get(base + "/messages")
+    async def thread(project_id: ProjectId) -> dict[str, Any]:
+        return await read(db, project_id)
+
+    @app.post(base + "/messages")
+    async def message(project_id: ProjectId, key: Key, body: Message) -> dict[str, Any]:
+        return await command(db, gateway, project_id, key, "message", 0, body)
+
+    @app.get(plan_path)
+    async def plan(project_id: ProjectId, revision: Revision) -> dict[str, Any]:
+        return await read(db, project_id, revision)
+
+    @app.put(plan_path)
+    async def edit(
+        project_id: ProjectId, revision: Revision, key: Key, body: Edit
+    ) -> dict[str, Any]:
+        return await command(db, gateway, project_id, key, "edit", revision, body)
+
+    @app.post(plan_path + "/{decision}")
+    async def decide(
+        project_id: ProjectId,
+        revision: Revision,
+        decision: Literal["approve", "refuse"],
+        key: Key,
+        body: Version,
+    ) -> dict[str, Any]:
+        return await command(db, gateway, project_id, key, decision, revision, body)
 
     return app
 
