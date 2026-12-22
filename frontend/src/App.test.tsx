@@ -1,0 +1,115 @@
+import "@testing-library/jest-dom/vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import App from "./App";
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+function mock(
+  status = 200,
+  detail: unknown = { repository_id: 17, board_id: "PVT_test", gaps: [] },
+) {
+  const fetcher = vi.fn(async (url: string, init: RequestInit) => {
+    if (url.endsWith("/session")) return Response.json({ csrf: "csrf" });
+    if (url.endsWith("/preflight")) return Response.json(detail, { status });
+    if (init.method === "POST")
+      return Response.json({
+        ...JSON.parse(String(init.body)),
+        id: 1,
+        version: 1,
+      });
+    return Response.json([]);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <App />
+    </QueryClientProvider>,
+  );
+  return fetcher;
+}
+async function connect() {
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText("Repository"), "octo/demo");
+  await user.type(screen.getByLabelText("Project board number"), "3");
+  await user.click(screen.getByText("Verify access"));
+  return user;
+}
+it("rejects invalid settings before sending a write", async () => {
+  const fetcher = mock();
+  const user = userEvent.setup();
+  await user.click(await screen.findByText("Create project"));
+  expect(screen.getByRole("alert")).toHaveTextContent("owner/repository");
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
+it("reports an unavailable board without showing server details", async () => {
+  mock(422, { detail: "project_missing_or_inaccessible" });
+  await connect();
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Board unavailable",
+  );
+  expect(screen.getByRole("option", { name: "Automatic" })).toBeDisabled();
+});
+it("returns to owner login on expiry", async () => {
+  mock(401, { detail: "private-marker" });
+  await connect();
+  expect(await screen.findByLabelText("Owner token")).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent("Session expired");
+  expect(screen.queryByText("private-marker")).toBeNull();
+});
+it("requires a fresh eligible result for automatic mode", async () => {
+  mock(200, {
+    repository_id: 17,
+    board_id: "PVT_test",
+    gaps: ["required_checks_missing"],
+  });
+  await connect();
+  expect(
+    await screen.findByText(/Configure required checks/),
+  ).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: "Automatic" })).toBeDisabled();
+});
+it("clears automatic mode on a branch change", async () => {
+  mock();
+  const user = await connect();
+  await user.selectOptions(screen.getByLabelText("Merge mode"), "automatic");
+  await user.type(screen.getByLabelText("Target branch"), "2");
+  expect(screen.getByLabelText("Merge mode")).toHaveValue("manual");
+  expect(screen.getByRole("option", { name: "Automatic" })).toBeDisabled();
+});
+it("registers manual settings with four models, cents and CSRF", async () => {
+  const fetcher = mock();
+  const user = await connect();
+  const amount = screen.getByLabelText("Spending threshold (USD)");
+  await user.clear(amount);
+  await user.type(amount, "-1");
+  await user.click(screen.getByText("Create project"));
+  expect(screen.getByRole("alert")).toHaveTextContent("nonnegative");
+  await user.clear(amount);
+  await user.type(amount, "0.10");
+  await user.click(screen.getByText("Create project"));
+  expect(await screen.findByText("Edit project")).toBeInTheDocument();
+  const req = fetcher.mock.calls.at(-1)![1];
+  expect(req.headers).toMatchObject({
+    "X-CSRF-Token": "csrf",
+    "Idempotency-Key": expect.any(String),
+  });
+  const body = JSON.parse(String(req.body));
+  expect(body).toMatchObject({
+    spending_cents: 10,
+    repository_id: 17,
+    board_id: "PVT_test",
+    merge_mode: "manual",
+    expected_version: 0,
+  });
+  expect(Object.keys(body.models)).toEqual([
+    "manager",
+    "architect",
+    "developer",
+    "qa",
+  ]);
+});

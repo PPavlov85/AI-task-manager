@@ -363,3 +363,33 @@ Omit `--approve` to use an existing matching approval or the project's automatic
 The worker reserves one operation and sends GitHub the expected head SHA. Rerunning the command in `confirming` only reads the outcome. It releases the slot after verifying the stored PR identity, merged state, intended branch, merge parents and target ancestry. This supports merge commits. A changed head or base invalidates prior evidence and approval. Re-verification retains the correction count. Unexpected closure or an external merge pauses the run for owner review.
 
 Run `cd backend && uv run --locked pytest -q tests/test_postgres.py::test_merge` with disposable PostgreSQL and synthetic HTTP responses.
+
+### Web workspace (P1-20)
+
+Use Node 24 (the exact version is in `frontend/.nvmrc`), Python 3.13, uv and Docker. From the repository root, build before starting FastAPI so it can mount the web assets.
+
+```bash
+(cd backend && uv sync --locked)
+make db-up
+make db-migrate
+(cd frontend && npm ci && npm run build)
+```
+
+With shell tracing disabled, start the API in a subshell. Use a random owner token of at least 32 printable ASCII characters without spaces. Keep GitHub credentials in the trusted API process. For an organization, substitute `TASK_MANAGER_GITHUB_INSTALLATION_TOKEN` for the user credential below.
+
+```bash
+(
+  read -rsp 'Owner token: ' TASK_MANAGER_OWNER_TOKEN
+  echo
+  read -rsp 'GitHub user token: ' TASK_MANAGER_GITHUB_USER_TOKEN
+  echo
+  export TASK_MANAGER_OWNER_TOKEN TASK_MANAGER_GITHUB_USER_TOKEN
+  backend/.venv/bin/task-manager-api
+)
+```
+
+Open [the local workspace](http://127.0.0.1:8000/) and sign in with the owner token. Never enter a GitHub or OpenRouter key in the UI. For development, run `cd frontend && npm run dev` in another terminal. Vite watches and rebuilds the assets. Refresh the browser after a rebuild. The API and UI share the same loopback origin.
+
+Enter the repository as `owner/repository`, its target branch and the number from the GitHub Project URL. Verify access before saving. Verification is bound to the session and target for five minutes. Automatic merge requires a clean preflight and the worker independently checks again before merging. Manual approval is the default. Model suggestions are editable examples. Model availability is not checked here. The USD threshold is stored in integer cents and defaults to zero. Saving settings does not initiate inference or change a provider-side cap.
+
+Run `cd frontend && npm run types && npm test && npm run build` to regenerate the OpenAPI contract from the installed backend, run Vitest and check strict TypeScript before bundling. Commit `src/schema.ts` with API changes. CI checks the generated file for drift. Run `make quality` from the repository root for the backend.
