@@ -3,6 +3,7 @@ from collections.abc import Callable
 from pydantic_ai import Agent
 from pydantic_ai.models import Model
 
+from task_manager.application.context import PROMPTS
 from task_manager.application.contracts import (
     Brief,
     ChangeReport,
@@ -20,7 +21,7 @@ def manager(model: Model) -> Callable[[str], Brief]:
         model,
         output_type=Brief,
         retries=0,
-        instructions="Turn the owner's message into a goal and requirements.",
+        instructions=PROMPTS["manager"],
     )
 
     def respond(message: str) -> Brief:
@@ -57,7 +58,7 @@ def architect(model: Model) -> Callable[[Brief], PlanRevision]:
         model,
         Brief,
         PlanRevision,
-        "Draft an ordered plan with stable ticket IDs and dependencies from the brief.",
+        PROMPTS["architect"],
     )
 
 
@@ -66,7 +67,7 @@ def developer(model: Model) -> Callable[[Ticket], ChangeReport]:
         model,
         Ticket,
         ChangeReport,
-        "Report changes for the supplied ticket only. Preserve its ticket ID.",
+        PROMPTS["developer"],
     )
 
 
@@ -75,7 +76,7 @@ def qa(model: Model) -> Callable[[ChangeReport], Review]:
         model,
         ChangeReport,
         Review,
-        "Review the reported changes, citing evidence. Preserve the ticket ID.",
+        PROMPTS["qa"],
     )
 
 

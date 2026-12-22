@@ -1,4 +1,5 @@
 import asyncio
+import json
 import multiprocessing
 import secrets
 import signal
@@ -11,13 +12,17 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
+from pydantic_ai.models.test import TestModel as Script
 from sqlalchemy import URL, Connection, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from task_manager.adapters.agents.context import RoleGateway
 from task_manager.adapters.postgres import engine
+from task_manager.adapters.postgres.context import ContextStore
 from task_manager.adapters.postgres.queue import PostgresQueue
 from task_manager.adapters.workspace.worker import LocalTool
+from task_manager.application.context import Request, invoke
 from task_manager.application.worker import leased
 
 IMAGE = (
@@ -324,5 +329,141 @@ async def recovery(url: URL, root: Path) -> None:
         async with db.begin() as conn:
             await conn.execute(text("INSERT INTO jobs(run_id,kind) VALUES (1,'proof')"))
         assert await queue.claim() is None
+    finally:
+        await db.dispose()
+
+
+@pytest.mark.docker
+def test_project_context(disposable_url: URL) -> None:
+    asyncio.run(isolation(disposable_url))
+
+
+async def isolation(url: URL) -> None:
+    db = engine(url)
+    try:
+        async with db.begin() as conn:
+            await conn.run_sync(migrate, "head")
+            for project, marker in enumerate(("orange", "purple"), 1):
+                await conn.execute(
+                    text("""INSERT INTO projects(repository_id,target_branch,models,role_policy)
+                    VALUES (:project,'develop', '{"manager":"local/chat","developer":"local/code","qa":"local/review"}',
+                    '{"files":["same.py",".env"],"developer":["read"],"qa":["read"]}')"""),
+                    {"project": project},
+                )
+                await conn.execute(
+                    text(
+                        "INSERT INTO plan_revisions(project_id,revision) VALUES (:project,1)"
+                    ),
+                    {"project": project},
+                )
+                await conn.execute(
+                    text("""INSERT INTO tickets(project_id,revision,ticket_id,position,description,acceptance_criteria,selected_files,decisions)
+                    VALUES (:project,1,'A',1,'fix','["ok"]',CAST(:files AS jsonb),'["approved"]')"""),
+                    {
+                        "project": project,
+                        "files": json.dumps(
+                            {
+                                "same.py": marker,
+                                ".env": "excluded",
+                                "other.py": "unselected",
+                            }
+                        ),
+                    },
+                )
+                await conn.execute(
+                    text(
+                        "INSERT INTO approvals(project_id,revision,approved) VALUES (:project,1,true)"
+                    ),
+                    {"project": project},
+                )
+                await conn.execute(
+                    text(
+                        "INSERT INTO ticket_runs(project_id,revision,ticket_id,state) VALUES (:project,1,'A','ready')"
+                    ),
+                    {"project": project},
+                )
+                await conn.execute(
+                    text(
+                        "INSERT INTO attempts(run_id,attempt,candidate_sha) VALUES (:project,1,'abc'),(:project,2,'def')"
+                    ),
+                    {"project": project},
+                )
+                await conn.execute(
+                    text("""INSERT INTO reviews(attempt_id,candidate_sha,verdict,evidence)
+                    SELECT id,'abc','reject',CAST(:data AS jsonb) FROM attempts WHERE run_id=:project AND attempt=1"""),
+                    {"project": project, "data": json.dumps([marker + "-finding"])},
+                )
+            await conn.execute(
+                text("""INSERT INTO checks(attempt_id,candidate_sha,exit_code,output)
+                SELECT id,candidate_sha,0, CASE WHEN attempt=1 THEN 'old-check'
+                ELSE 'current-' || run_id END FROM attempts""")
+            )
+        store = ContextStore(db)
+        gateway = RoleGateway(
+            {
+                "local/chat": Script(
+                    custom_output_args={"goal": "fix", "requirements": ["ok"]}
+                )
+            }
+        )
+        for i in (1, 2):
+            await invoke(store, gateway, Request(i, i, 1, "manager", f"chat-{i}"))
+        async with db.begin() as conn:
+            await conn.execute(
+                text("""UPDATE projects SET models='{"developer":"changed"}'""")
+            )
+            await conn.execute(
+                text("""UPDATE tickets SET selected_files='{"same.py":"changed"}'""")
+            )
+    finally:
+        await db.dispose()
+
+    db = engine(url)
+    try:
+        store = ContextStore(db)
+        for i, own, other in [(1, "orange", "purple"), (2, "purple", "orange")]:
+            _, manager = await store.prepare(Request(i, i, 2, "manager"), remote=False)
+            assert (
+                f"chat-{i}" in manager.payload
+                and f"chat-{3 - i}" not in manager.payload
+            )
+            _, ctx = await store.prepare(Request(i, i, 2, "developer"), remote=False)
+            _, qa = await store.prepare(Request(i, i, 2, "qa"), remote=False)
+            assert f"current-{i}" in qa.payload and f"current-{3 - i}" not in qa.payload
+            assert "old-check" not in qa.payload and "chat-" not in qa.payload
+            assert "current-" not in ctx.payload
+            with pytest.raises(PermissionError):
+                qa.authorize("patch")
+            assert ctx.model == "local/code" and own + "-finding" in ctx.payload
+            assert json.loads(ctx.payload)["files"] == {"same.py": own}
+            assert all(
+                x not in ctx.payload
+                for x in (other, "chat-", "excluded", "unselected", "changed")
+            )
+        with pytest.raises(ValueError, match="model"):
+            await store.prepare(Request(1, 1, 1, "architect"), remote=False)
+        with pytest.raises(PermissionError):
+            await store.prepare(Request(1, 2, 1, "manager"), remote=False)
+        async with db.begin() as conn:
+            assert await conn.scalar(text("SELECT count(*) FROM manager_threads")) == 2
+            assert (
+                await conn.scalar(
+                    text("""SELECT count(*) FROM role_invocations WHERE actual_model='test' AND role='manager'
+                AND revision=1 AND attempt=1 AND ticket_id='A' AND requested_model='local/chat'
+                AND length(prompt_version)=64 AND length(policy_version)=64""")
+                )
+                == 2
+            )
+            await conn.execute(text("UPDATE projects SET role_policy='{}' WHERE id=1"))
+        _, restricted = await store.prepare(Request(1, 1, 2, "developer"), remote=False)
+        assert not restricted.tools and "files" not in json.loads(restricted.payload)
+        async with db.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO approvals(project_id,revision,approved) VALUES (1,1,false)"
+                )
+            )
+        with pytest.raises(PermissionError):
+            await store.prepare(Request(1, 1, 1, "manager"), remote=False)
     finally:
         await db.dispose()

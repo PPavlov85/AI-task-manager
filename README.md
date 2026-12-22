@@ -174,3 +174,25 @@ PostgreSQL claims eligible rows using `SKIP LOCKED`. A claim increments the gene
 For a paused job, stop the worker and inspect `jobs.pause_reason`, `jobs.operation_id`, the corresponding `external_operations` row and the local receipt. Preserve the receipt directory. Leave ambiguous work paused until the owner reconciles the actual outcome. Do not clear the lease or replay a write to resolve ambiguity. Downgrading 0002 loses dispatch links and pause reasons.
 
 After `make quality`, repeat the isolated crash and lifecycle tests with `cd backend && uv run --locked pytest -q tests/test_worker.py tests/test_postgres.py`. The tests kill only their own spawned processes and advance lease expiry in the disposable database.
+
+## Project-scoped role context (P1-09)
+
+Apply revision 0003 with `make db-migrate`. The application entry point `task_manager.application.context.invoke` accepts a context store, a trusted model gateway and a request containing project, run, attempt and role. Only Manager accepts a user message. The PostgreSQL store derives the ticket and revision from the active run, requires the latest plan decision to be approval and checks attempt membership before any model call.
+
+The first invocation snapshots the ticket, approved decisions, selected file excerpts, role models, project permissions and hashes of the checked-in prompt and tool definitions. Model changes apply to new runs. Permissions can narrow during a run. A changed prompt or tool definition stops an incompatible snapshot. Configure `projects.models` by role and `projects.role_policy` with exact lists, for example
+
+```json
+{
+  "files": ["src/calculator.py"],
+  "architect": ["read"],
+  "developer": ["read", "patch"],
+  "qa": ["read", "check"],
+  "remote_models": []
+}
+```
+
+Only approved text from `tickets.selected_files` and `tickets.decisions` belongs in the plan. File keys are labels for approved excerpts. This layer does no filesystem reads. The application intersects role and project permissions. Tool adapters must call `Context.authorize` before dispatch. The role gateway registers no executable file tools. Remote access defaults to denied and requires separate owner authorization and budget controls before connecting paid providers.
+
+Only Manager receives recent turns from its project thread. Other roles start fresh. Developer and QA receive prior findings for that run. QA also receives current-attempt checks. The combined instruction and payload limit is 16 KiB, with up to 1024 bytes per selected file and 512 bytes per finding, test excerpt or prior turn. Oversized contexts fail closed. Sensitive filenames are excluded and common credential patterns rejected. Pattern checks cannot identify every possible secret, so review inputs before approval.
+
+Invocation records store requested and reported models separately, versions, scope, permitted tools and a payload digest. A missing reported model means no completed response was recorded. To verify offline after setup, run `cd backend && uv run --locked pytest -q tests/test_context.py tests/test_postgres.py::test_project_context`.
