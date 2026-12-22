@@ -1,0 +1,44 @@
+.projectPage nav {
+  flex-wrap: wrap;
+}
+.monitor .planColumns {
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+}
+.monitor fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 0;
+  border: none;
+  min-width: 0;
+}
+.monitor ol {
+  list-style: none;
+  padding: 0;
+}
+.monitor li {
+  border-top: 1px solid var(--line);
+  padding: 14px 0;
+}
+.monitor small,
+.monitor time {
+  display: block;
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-bottom: 5px;
+}
+.monitor strong,
+.monitor a {
+  color: var(--purple);
+}
+.monitor [role="alert"] {
+  background: #fff3dd;
+  color: #783b0c;
+  padding: 12px;
+  border-radius: 8px;
+}
+@media (max-width: 900px) {
+  .monitor .planColumns {
+    grid-template-columns: 1fr;
+  }
+}

@@ -110,7 +110,7 @@ async def candidate(c: AsyncConnection, r: Run, root: Path) -> Candidate:
     )
 
 
-def validate(item: Candidate) -> None:
+def validate(item: Candidate) -> dict[str, int]:
     path, r = item.path, item.review
     if (
         path.is_symlink()
@@ -122,7 +122,7 @@ def validate(item: Candidate) -> None:
         or files.git(path, "status", "--porcelain", "--untracked-files=all")
     ):
         raise Drift
-    validate_tree(path, r, item.allowed)
+    return validate_tree(path, r, item.allowed)
 
 
 async def operation(
@@ -229,7 +229,20 @@ async def submit(
                 if not c:
                     return None
                 item = await candidate(c, r, root)
-            await asyncio.to_thread(validate, item)
+            counts = await asyncio.to_thread(validate, item)
+            async with locked(db, r, "pr_pending", "awaiting_merge") as c:
+                if not c:
+                    return None
+                await c.execute(
+                    text("""UPDATE attempts SET diff_summary=CAST(:data AS jsonb)
+                    WHERE run_id=:run AND attempt=:attempt AND candidate_sha=:head"""),
+                    {
+                        "data": json.dumps(counts),
+                        "run": r.id,
+                        "attempt": r.corrections + 1,
+                        "head": r.head,
+                    },
+                )
             return await reconcile(db, r, item, api)
         except (
             Drift,

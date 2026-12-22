@@ -15,6 +15,7 @@ import {
   Workflow,
 } from "lucide-react";
 import { api, Failure, problem, type Schema } from "./api";
+import Monitor from "./Monitor";
 import Planning from "./Planning";
 import Settings from "./Settings";
 
@@ -161,7 +162,7 @@ function Login({
 export default function App() {
   const cache = useQueryClient();
   const [expired, setExpired] = useState(false);
-  const [planning, showPlan] = useState(false);
+  const [view, setView] = useState<"settings" | "plan" | "monitor">("settings");
   const [active, select] = useState<number | null>(null);
   const session = useQuery({
     queryKey: ["session"],
@@ -172,7 +173,7 @@ export default function App() {
   function reset(expired: boolean) {
     cache.clear();
     select(null);
-    showPlan(false);
+    setView("settings");
     setExpired(expired);
     cache.setQueryData(["session"], null);
   }
@@ -226,7 +227,7 @@ export default function App() {
             className={active === null ? "active" : ""}
             onClick={() => {
               select(null);
-              showPlan(false);
+              setView("settings");
             }}
           >
             <Plus />
@@ -238,7 +239,7 @@ export default function App() {
               className={active === p.id ? "active" : ""}
               onClick={() => {
                 select(p.id);
-                showPlan(true);
+                setView("plan");
               }}
             >
               <Box />
@@ -254,13 +255,22 @@ export default function App() {
           <div className="projectPage">
             {current && (
               <nav aria-label="Project views">
-                <button aria-pressed={planning} onClick={() => showPlan(true)}>
+                <button
+                  aria-pressed={view === "plan"}
+                  onClick={() => setView("plan")}
+                >
                   Manager & plan
                 </button>
                 <button
-                  aria-pressed={!planning}
+                  aria-pressed={view === "monitor"}
+                  onClick={() => setView("monitor")}
+                >
+                  Execution
+                </button>
+                <button
+                  aria-pressed={view === "settings"}
                   onClick={() => {
-                    showPlan(false);
+                    setView("settings");
                     void projects.refetch();
                   }}
                 >
@@ -268,7 +278,14 @@ export default function App() {
                 </button>
               </nav>
             )}
-            {current && planning ? (
+            {current && view === "monitor" ? (
+              <Monitor
+                key={current.id}
+                project={current}
+                csrf={csrf}
+                expire={() => reset(true)}
+              />
+            ) : current && view === "plan" ? (
               <Planning
                 key={current.id}
                 project={current}

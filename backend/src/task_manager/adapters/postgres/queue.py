@@ -58,7 +58,10 @@ class PostgresQueue:
         async with self.db.begin() as conn:
             if not await conn.scalar(
                 text(
-                    f"SELECT id FROM jobs WHERE {OWNED} AND operation_id IS NULL FOR UPDATE"
+                    f"""SELECT id FROM jobs WHERE {OWNED} AND operation_id IS NULL
+                    AND EXISTS (SELECT FROM ticket_runs r WHERE r.id=jobs.run_id
+                        AND r.released_at IS NULL AND lower(r.state) NOT IN ('paused','blocked','cancelled')
+                        FOR SHARE) FOR UPDATE"""
                 ),
                 vars(claim),
             ):

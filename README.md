@@ -403,3 +403,26 @@ Use **Edit tickets** to change descriptions, acceptance checks, dependencies or 
 The screen refreshes every four seconds while open. It shows the publication job state, mapped ticket count and links for projects with GitHub details. Approval queues the publication job described in P1-17. Execution stays locked until the approved revision has a completed job and every ticket has an Issue and a Project item. The screen does not start a worker.
 
 Run `cd frontend && npm test && npm run build` for component tests and strict TypeScript checks. Run `make quality` at the repository root for the authenticated planning view and publication recovery tests.
+
+### Execution monitor (P1-22)
+
+Run `make db-migrate` with the local database running, rebuild the web app with
+`cd frontend && npm run build`, then start the API as above. Select a project
+and open **Execution**. The latest 100 project events appear newest first.
+Spend covers all recorded project calls. Calls without prices are counted
+separately. Older candidates may lack file counts until validated again.
+
+The browser resumes the event stream with Last-Event-ID and replaces its view
+from a consistent snapshot on reconnect, on changes and every 15 seconds.
+Controls remain disabled while disconnected or refreshing. Pause and Cancel
+attempt retain the project slot. Cancellation fences future dispatch and stale
+results. It cannot undo external requests already sent. Reconcile outstanding
+work before choosing **Resolve and resume**. A second rejection stays blocked.
+
+Check the full SHA, diff counts, checks and QA before using **Merge displayed
+head**. This records approval for that commit and requests merge when GitHub
+checks permit. The API uses the configured server GitHub credential. A changed
+head or base invalidates evidence and requires fresh verification. Only a
+confirmed merge releases the slot.
+
+Verify with `make quality` and `cd frontend && npm run types && npm test && npm run build`.

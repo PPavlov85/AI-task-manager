@@ -75,6 +75,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/monitor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Execution Status */
+        get: operations["execution_status_api_v1_projects__project_id__monitor_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/runs/{run_id}/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run Action */
+        post: operations["run_action_api_v1_projects__project_id__runs__run_id__actions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/planning": {
         parameters: {
             query?: never;
@@ -200,12 +234,53 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** Activity */
+        Activity: {
+            /** Sequence */
+            sequence: number;
+            /**
+             * Time
+             * Format: date-time
+             */
+            time: string;
+            /** Kind */
+            kind: string;
+            /** Job Id */
+            job_id?: string | null;
+            /** State */
+            state?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /** Role */
+            role?: string | null;
+            /** Cost Usd */
+            cost_usd?: string | null;
+        };
         /** Brief */
         Brief: {
             /** Goal */
             goal: string;
             /** Requirements */
             requirements: string[];
+        };
+        /** CheckResult */
+        CheckResult: {
+            /** Name */
+            name: string;
+            /** Outcome */
+            outcome: string;
+        };
+        /** Decision */
+        Decision: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "pause" | "cancel" | "resolve" | "merge";
+            /** Expected Version */
+            expected_version: number;
+            /** Head */
+            head?: string | null;
         };
         /** Edit */
         Edit: {
@@ -257,6 +332,16 @@ export interface components {
             developer: string;
             /** Qa */
             qa: string;
+        };
+        /** Monitor */
+        Monitor: {
+            /** Timeline */
+            timeline: components["schemas"]["Activity"][];
+            /** Known */
+            known: string | null;
+            /** Unknown */
+            unknown: number;
+            run: components["schemas"]["RunView"] | null;
         };
         /** PlanningView */
         PlanningView: {
@@ -339,6 +424,49 @@ export interface components {
             issue_number: number | null;
             /** Published */
             published: boolean;
+        };
+        /** RunView */
+        RunView: {
+            /** Id */
+            id: number;
+            /** Version */
+            version: number;
+            /** Revision */
+            revision: number;
+            /** Ticket */
+            ticket: string;
+            /** Description */
+            description: string;
+            /** Issue */
+            issue: number | null;
+            /** Pr */
+            pr: number | null;
+            /** State */
+            state: string;
+            /** Reason */
+            reason: string | null;
+            /** Role */
+            role: string | null;
+            /** Attempt */
+            attempt: number;
+            /** Head */
+            head: string | null;
+            /** Diff */
+            diff: {
+                [key: string]: number;
+            } | null;
+            /** Checks */
+            checks: components["schemas"]["CheckResult"][];
+            /** Qa */
+            qa: string | null;
+            /** Approved */
+            approved: boolean;
+            /** Expired */
+            expired: boolean;
+            /** Active */
+            active: boolean;
+            /** Resumable */
+            resumable: boolean;
         };
         /** SettingsCommand */
         SettingsCommand: {
@@ -590,6 +718,75 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Project"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    execution_status_api_v1_projects__project_id__monitor_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Monitor"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_action_api_v1_projects__project_id__runs__run_id__actions_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                project_id: number;
+                run_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Decision"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

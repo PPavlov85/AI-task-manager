@@ -1519,6 +1519,9 @@ async def pull_scenario(url: URL, root: Path, monkeypatch: pytest.MonkeyPatch) -
             paused = require(await store.get(1), "paused")
             assert paused.pr == 7
             require(await store.owner_resume(paused), "awaiting_merge")
+            from task_manager.adapters.postgres.monitor import snapshot
+
+            assert sum((await snapshot(db, 1))["run"]["diff"].values()) == 1
             pulls[0]["state"] = "OPEN"
             files.git(path, "branch", "-m", "feature/not-owned")
             assert await submit(db, 1, root, api) is None
@@ -1759,9 +1762,72 @@ async def merge_scenario(url: URL) -> None:
                 await seed(project)
                 require(await merge(db, project, api, head), "blocked")
                 assert await store.claim(project, base) is None
+            from task_manager.adapters.postgres.monitor import (
+                Decision,
+                Monitor,
+                act,
+                snapshot,
+            )
+            from task_manager.adapters.postgres.projects import Conflict
+
             stale = await seed(9)
+            view = Monitor.model_validate(await snapshot(db, 9))
+            assert view.run and not view.run.expired and view.run.head == head
+            assert view.run.ticket == "A" and view.run.checks and view.timeline
+            pause = Decision(action="pause", expected_version=stale.version, head=head)
+            with pytest.raises(Conflict):
+                await act(db, 8, 9, "foreign", pause)
+            receipt = await act(db, 9, 9, "pause", pause)
+            assert receipt == await act(db, 9, 9, "pause", pause)
+            with pytest.raises(Conflict):
+                await act(db, 9, 9, "late", pause)
+            paused = require(await store.get(9), "paused")
+            await act(
+                db,
+                9,
+                9,
+                "resolve",
+                Decision(action="resolve", expected_version=paused.version, head=head),
+            )
+            stale = require(await store.get(9), "awaiting_merge")
+            with pytest.raises(Conflict):
+                await act(
+                    db,
+                    9,
+                    9,
+                    "changed",
+                    Decision(action="merge", expected_version=stale.version, head=base),
+                )
             await evidence(db, stale, "failed")
+            assert (await snapshot(db, 9))["run"]["expired"]
             require(await merge(db, 9, api, head), "blocked")
             assert writes == [1, 2, 6, 7, 8]
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setenv("TASK_MANAGER_GITHUB_USER_TOKEN", "fixture")
+                patch.setattr(
+                    "task_manager.adapters.postgres.monitor.GitHubMerge", lambda *_: api
+                )
+                for project in (10, 11):
+                    r = await seed(project)
+                    async with db.begin() as c:
+                        await c.execute(
+                            text(
+                                """UPDATE projects SET github='{"owner":"octo","owner_type":"user","repository":"test","project_number": 3}' WHERE id=:p"""
+                            ),
+                            {"p": project},
+                        )
+                    if project == 10:
+                        pr["headRefOid"] = sha
+                    decision = Decision(
+                        action="merge", head=head, expected_version=r.version
+                    )
+                    key = f"accept-{project}"
+                    assert await act(db, project, r.id, key, decision) == await act(
+                        db, project, r.id, key, decision
+                    )
+                    require(
+                        await store.get(r.id), "blocked" if project == 10 else "merged"
+                    )
+                assert writes == [1, 2, 6, 7, 8, 11]
     finally:
         await db.dispose()

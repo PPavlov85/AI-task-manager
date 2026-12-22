@@ -1,0 +1,155 @@
+import "@testing-library/jest-dom/vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import Monitor from "./Monitor";
+import type { Schema } from "./api";
+import { act, fireEvent, waitFor } from "@testing-library/react";
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+const github = {
+  owner: "octo",
+  repository: "demo",
+  owner_type: "user",
+  project_number: 3,
+} as const;
+const project: Schema["Project"] = {
+  id: 1,
+  version: 1,
+  repository_id: 17,
+  board_id: "PVT_demo",
+  models: {},
+  target_branch: "develop",
+  merge_mode: "manual",
+  spending_cents: 0,
+  github,
+};
+const head = "a".repeat(40);
+const run = {
+  id: 7,
+  ticket: "A",
+  version: 5,
+  state: "awaiting_merge",
+  issue: 1,
+  pr: 2,
+  attempt: 2,
+  head,
+  approved: false,
+  active: true,
+  checks: [{ name: "python.syntax", outcome: "passed" }],
+  qa: "accept",
+};
+const snapshot = {
+  run,
+  known: "0.031",
+  unknown: 1,
+  timeline: [
+    {
+      sequence: 9,
+      time: "2026-01-01",
+      kind: "job",
+      job_id: "run-7",
+      state: "awaiting_merge",
+    },
+  ],
+};
+function setup() {
+  class Stream extends EventTarget {
+    onopen = () => {};
+    onerror = () => {};
+    close() {}
+  }
+  const stream = new Stream();
+  vi.stubGlobal(
+    "EventSource",
+    class {
+      constructor() {
+        return stream;
+      }
+    },
+  );
+  const fetch = vi.fn(async (_url: string, _init: RequestInit) =>
+    Response.json(snapshot),
+  );
+  vi.stubGlobal("fetch", fetch);
+  render(<Monitor project={project} csrf="test" expire={vi.fn()} />);
+  act(() => stream.onopen());
+  return { stream, fetch };
+}
+it("keeps actions disabled through reconnect and ignores replayed events", async () => {
+  const { stream, fetch } = setup();
+  const pause = await screen.findByText("Pause");
+  expect(screen.getByText(/1 unpriced/)).toBeVisible();
+  expect(screen.getByText("Issue #1")).toHaveAttribute(
+    "href",
+    "https://github.com/octo/demo/issues/1",
+  );
+  act(() => stream.onerror());
+  expect(pause).toBeDisabled();
+  let finish!: (r: Response) => void;
+  fetch.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  act(() => stream.onopen());
+  expect(pause).toBeDisabled();
+  finish(Response.json(snapshot));
+  await waitFor(() => expect(pause).toBeEnabled());
+  stream.dispatchEvent(new MessageEvent("job", { lastEventId: "9" }));
+  expect(screen.getAllByText(/run-7/)).toHaveLength(1);
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
+it("approves only the displayed SHA once and blocks a changed head", async () => {
+  const { fetch } = setup();
+  const merge = await screen.findByText(/Merge displayed/);
+  expect(screen.getByText("Pending owner approval")).toBeVisible();
+  let finish!: (r: Response) => void;
+  fetch
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        ...snapshot,
+        run: { ...run, state: "blocked", reason: "drift", expired: true },
+      }),
+    );
+  fireEvent.click(merge);
+  fireEvent.click(merge);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(String(fetch.mock.calls[1][1].body))).toEqual({
+    action: "merge",
+    head,
+    expected_version: 5,
+  });
+  finish(Response.json({ accepted: true }));
+  expect(await screen.findByText(/Evidence expired/)).toBeVisible();
+  expect(screen.queryByText(/Merge displayed/)).toBeNull();
+});
+it("shows a second rejection without offering another attempt", async () => {
+  const { fetch } = setup();
+  await screen.findByText("Pause");
+  fetch
+    .mockResolvedValueOnce(Response.json({}))
+    .mockResolvedValueOnce(
+      Response.json({
+        ...snapshot,
+        run: {
+          ...run,
+          state: "blocked",
+          reason: "correction_exhausted",
+          qa: "reject",
+        },
+      }),
+    );
+  await userEvent.click(screen.getByText("Pause"));
+  expect(await screen.findByText(/Second rejection/)).toBeVisible();
+  expect(screen.queryByRole("button")).toBeNull();
+});
