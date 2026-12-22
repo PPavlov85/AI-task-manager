@@ -1,19 +1,22 @@
 import argparse
+import asyncio
+import json
 import os
 import secrets
 import time
+from collections.abc import AsyncIterator
 from typing import Annotated, Any, Literal
 
 import uvicorn
 from fastapi import FastAPI, Header, Path, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.middleware.base import RequestResponseEndpoint
 
 from task_manager.adapters.agents.planning import OfflinePlanning
-from task_manager.adapters.postgres import development_engine
+from task_manager.adapters.postgres import development_engine, events
 from task_manager.adapters.postgres.planning import command, read
 from task_manager.adapters.postgres.projects import Conflict, projects, save
 from task_manager.application.context import Gateway
@@ -185,6 +188,53 @@ def create_app(
         body: Version,
     ) -> dict[str, Any]:
         return await command(db, gateway, project_id, key, decision, revision, body)
+
+    @app.get(base + "/jobs", response_model=None)
+    async def job_list(project_id: ProjectId) -> Response:
+        if not await events.exists(db, project_id):
+            return error(404)
+        return JSONResponse(await events.jobs(db, project_id))
+
+    @app.get(base + "/jobs/{job_id}")
+    async def job_detail(project_id: ProjectId, job_id: str) -> Response:
+        rows = await events.jobs(db, project_id, job_id)
+        return JSONResponse(rows[0]) if rows else error(404)
+
+    @app.get(base + "/events", response_class=StreamingResponse)
+    async def stream(
+        request: Request,
+        project_id: ProjectId,
+        last_event_id: Annotated[int, Header(ge=0, le=MAX_ID)] = 0,
+    ) -> Response:
+        if not await events.exists(db, project_id):
+            return error(404)
+        sid = request.cookies["owner"]
+
+        def authorized() -> bool:
+            current = sessions.get(sid)
+            return current is not None and time.monotonic() < current[1]
+
+        async def frames() -> AsyncIterator[str]:
+            cursor = last_event_id
+            heartbeat = time.monotonic()
+            while authorized():
+                rows = await events.batch(db, project_id, cursor)
+                for sequence, kind, data in rows:
+                    if not authorized():
+                        return
+                    yield f"id: {sequence}\nevent: {kind}\ndata: {json.dumps(data)}\n\n"
+                    cursor = sequence
+                if not rows:
+                    if time.monotonic() >= heartbeat:
+                        yield ": keep-alive\n\n"
+                        heartbeat = time.monotonic() + 15
+                    await asyncio.sleep(0.5)
+
+        return StreamingResponse(
+            frames(),
+            media_type="text/event-stream",
+            headers={"X-Accel-Buffering": "no"},
+        )
 
     return app
 

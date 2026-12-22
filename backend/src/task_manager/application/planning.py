@@ -7,6 +7,7 @@ from task_manager.application.context import (
     PROMPTS,
     Context,
     Gateway,
+    Usage,
     encode,
     excerpt,
     safe,
@@ -52,7 +53,7 @@ def validate(plan: PlanRevision) -> None:
 
 async def propose(
     gateway: Gateway, models: dict[str, str], history: list[str], message: str
-) -> tuple[str, PlanRevision]:
+) -> tuple[str, PlanRevision, list[Usage]]:
     # Planning is offline until remote inference has explicit policy and spend controls.
     if gateway.remote:
         raise PermissionError
@@ -62,7 +63,7 @@ async def propose(
             raise ValueError
         return Context(role, models[role], PROMPTS[role], payload, (), *versions())
 
-    _, answer = await gateway.generate(
+    manager, answer = await gateway.generate(
         context(
             "manager",
             encode(
@@ -75,7 +76,7 @@ async def propose(
     )
     brief = Brief.model_validate(answer)
     reply = safe(brief.model_dump_json())
-    _, output = await gateway.generate(context("architect", reply))
+    architect, output = await gateway.generate(context("architect", reply))
     plan = PlanRevision.model_validate(output)
     validate(plan)
-    return encode([message, reply]), plan
+    return encode([message, reply]), plan, [manager, architect]

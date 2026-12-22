@@ -3,6 +3,7 @@
 import json
 import re
 from dataclasses import dataclass
+from decimal import Decimal
 from hashlib import sha256
 from pathlib import PurePosixPath
 from typing import Protocol
@@ -173,36 +174,50 @@ def build(
     return Context(role, model, PROMPTS[role], payload, tools, *versions())
 
 
+@dataclass(frozen=True)
+class Usage:
+    role: str
+    model: str
+    input_tokens: int | None
+    output_tokens: int | None
+    cost_usd: Decimal | None
+    elapsed_ms: int
+    retries: int
+    request_id: str | None
+
+
 class Store(Protocol):
     async def prepare(
         self, request: Request, *, remote: bool
     ) -> tuple[int, Context]: ...
-    async def complete(self, invocation: int, model: str, turn: str | None) -> None: ...
+    async def complete(
+        self, invocation: int, usage: Usage, turn: str | None
+    ) -> None: ...
 
 
 class Gateway(Protocol):
     @property
     def remote(self) -> bool: ...
-    async def generate(self, context: Context) -> tuple[str, Contract]: ...
+    async def generate(self, context: Context) -> tuple[Usage, Contract]: ...
 
 
 async def invoke(store: Store, gateway: Gateway, request: Request) -> Contract:
     invocation, context = await store.prepare(request, remote=gateway.remote)
-    model, answer = await gateway.generate(context)
-    actual = safe(model)
+    usage, answer = await gateway.generate(context)
+    actual = safe(usage.model)
     if not re.fullmatch(r"[a-zA-Z0-9_./:-]{1,128}", actual):
         raise ValueError("invalid provider model")
     turn = None
     try:
         safe(answer.model_dump_json())
     except ValueError:
-        await store.complete(invocation, actual, None)
+        await store.complete(invocation, usage, None)
         raise
     if request.role == "manager" and isinstance(answer, Brief):
         turn = encode(
             [excerpt(request.message, 512), excerpt(answer.model_dump_json(), 512)]
         )
-    await store.complete(invocation, actual, turn)
+    await store.complete(invocation, usage, turn)
     if not isinstance(answer, OUTPUTS[request.role]):
         raise TypeError("wrong role output")
     if (

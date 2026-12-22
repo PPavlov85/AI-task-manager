@@ -5,14 +5,14 @@ import json
 from pydantic_ai.models.test import TestModel
 
 from task_manager.adapters.agents.context import RoleGateway
-from task_manager.application.context import Context
+from task_manager.application.context import Context, Usage
 from task_manager.application.contracts import Brief, Contract, PlanRevision, Ticket
 
 
 class OfflinePlanning:
     remote = False
 
-    async def generate(self, context: Context) -> tuple[str, Contract]:
+    async def generate(self, context: Context) -> tuple[Usage, Contract]:
         output: Contract
         if context.role == "manager":
             message = json.loads(context.payload)["message"]

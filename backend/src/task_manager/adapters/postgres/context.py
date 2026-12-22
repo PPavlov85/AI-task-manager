@@ -3,10 +3,12 @@
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from task_manager.adapters.postgres.events import record
 from task_manager.application.context import (
     Context,
     Request,
     Snapshot,
+    Usage,
     build,
     digest,
     encode,
@@ -143,16 +145,19 @@ class ContextStore:
             )
             return int(invocation), context
 
-    async def complete(self, invocation: int, model: str, turn: str | None) -> None:
+    async def complete(self, invocation: int, usage: Usage, turn: str | None) -> None:
         async with self.db.begin() as conn:
             row = (
                 await conn.execute(
                     text("""
                 UPDATE role_invocations SET actual_model=:model WHERE id=:id AND actual_model IS NULL
-                RETURNING project_id,role"""),
-                    {"model": model, "id": invocation},
+                RETURNING project_id,revision,run_id,role"""),
+                    {"model": usage.model, "id": invocation},
                 )
             ).one()
+            if usage.role != row.role:
+                raise ValueError("role mismatch")
+            await record(conn, row.project_id, row.revision, row.run_id, usage)
             if turn is not None and row.role == "manager":
                 await conn.execute(
                     text("""

@@ -285,3 +285,18 @@ The workflow accepts GitHub observations through an interface. The PostgreSQL te
 cd backend
 uv run --locked pytest -q tests/test_postgres.py::test_workflow
 ```
+
+### Job status and live events (P1-15)
+
+After `make db-migrate`, use the owner session under `/api/v1/projects/{project_id}`. Plan approval returns a stable `job_id`. GET `/jobs` lists publication, run and worker IDs for the project. GET `/jobs/{job_id}` returns one current status. IDs are scoped to the project.
+
+Open GET `/events` with a same-origin EventSource. Listen for named `job` and `usage` events. Each SSE `id` is a PostgreSQL sequence number. On reconnect, `Last-Event-ID` resumes strictly after that number. Keep the last displayed ID per project to deduplicate on a fresh page load. Other projects and rolled back transactions can leave gaps in the global numbering. Closing the stream only stops the reader. A new login or session expiry ends the old stream.
+
+Usage summaries contain role, token counts, elapsed milliseconds, retry count and provider-reported USD cost as a decimal string. Unknown measurements are null. The stream excludes raw tool output, prompts and provider identifiers. Jobs and usage created before migration have no generated event history. The reader polls every half second when idle.
+
+Run the loopback disconnect and replay test with a local Docker daemon and the PostgreSQL image from `make quality`.
+
+```bash
+cd backend
+uv run --locked pytest -q tests/test_postgres.py::test_event_replay
+```

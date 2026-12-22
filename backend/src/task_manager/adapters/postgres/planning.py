@@ -4,6 +4,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from task_manager.adapters.postgres.events import record
 from task_manager.adapters.postgres.projects import Conflict, remember, replay
 from task_manager.application.context import Gateway, digest, encode
 from task_manager.application.contracts import Ticket
@@ -121,7 +122,9 @@ async def command(
             ).one_or_none()
             if source is None:
                 raise Conflict
-        turn, plan = await propose(gateway, source.models, source.turns, body.message)
+        turn, plan, usage = await propose(
+            gateway, source.models, source.turns, body.message
+        )
         tickets = plan.tickets
     elif isinstance(body, Edit):
         tickets = body.tickets
@@ -153,6 +156,9 @@ async def command(
         if tickets:
             revision = latest + 1
             await draft(conn, project, revision, tickets)
+            if isinstance(body, Message):
+                for call in usage:
+                    await record(conn, project, revision, None, call)
             status = "draft"
         else:
             approved = action == "approve"
@@ -175,9 +181,16 @@ async def command(
                     ),
                     params,
                 )
+        result: dict[str, Any] = {
+            "version": version,
+            "revision": revision,
+            "status": status,
+        }
+        if status == "approved":
+            result["job_id"] = f"publication-{revision}"
         return await remember(
             conn,
             key,
             fingerprint,
-            {"version": version, "revision": revision, "status": status},
+            result,
         )
