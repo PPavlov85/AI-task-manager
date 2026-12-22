@@ -48,7 +48,7 @@ def test_startup(
 ) -> None:
     monkeypatch.setenv(setting, value)
     assert value in subprocess.check_output(
-        [command, "--check"] if command == "task-manager-worker" else [command],
+        [command, "--check"] if command != "task-manager" else [command],
         text=True,
     )
 

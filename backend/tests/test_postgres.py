@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 
+import httpx
 import pytest
 from alembic import command
 from alembic.config import Config
@@ -25,6 +26,7 @@ from task_manager.adapters.postgres.workspace import WorkspaceStore
 from task_manager.adapters.workspace import files
 from task_manager.adapters.workspace.checkout import Checkout
 from task_manager.adapters.workspace.worker import LocalTool
+from task_manager.api import create_app
 from task_manager.application.context import Request, digest, invoke
 from task_manager.application.worker import leased
 from task_manager.cli import create_fixture
@@ -591,5 +593,94 @@ async def workspaces(url: URL, root: Path) -> None:
                 )
                 == 2
             )
+    finally:
+        await db.dispose()
+
+
+@pytest.mark.docker
+def test_projects_api(disposable_url: URL) -> None:
+    asyncio.run(api_scenario(disposable_url))
+
+
+async def api_scenario(url: URL) -> None:
+    db = engine(url)
+    try:
+        async with db.begin() as conn:
+            await conn.run_sync(migrate, "head")
+        owner = secrets.token_urlsafe()
+        origin = "http://127.0.0.1:8000"
+        app = create_app(db, owner)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=origin + "/api/v1/"
+        ) as client:
+            assert (await client.get("projects")).status_code == 401
+            auth = {"Authorization": "Bearer " + owner}
+            assert (await client.post("session", headers=auth)).status_code == 403
+            client.headers["Origin"] = origin
+            assert (await client.post("session")).status_code == 401
+            login = await client.post("session", headers=auth)
+            cookie = login.headers["set-cookie"].lower()
+            assert "httponly" in cookie and "samesite=strict" in cookie
+            assert owner not in login.text
+            assert (await client.post("projects")).status_code == 403
+            client.headers["X-CSRF-Token"] = login.json()["csrf"]
+            schema = await client.get("openapi.json")
+            assert schema.status_code == 200
+            assert owner not in schema.text and login.json()["csrf"] not in schema.text
+            assert (
+                await client.post("projects", headers={"Origin": "http://evil.test"})
+            ).status_code == 403
+            assert (
+                await client.get("projects", headers={"Host": "evil.test"})
+            ).status_code == 403
+            settings = {
+                "expected_version": 0,
+                "target_branch": "develop",
+                "board_id": "PVT_example",
+                "models": dict.fromkeys(
+                    ("manager", "architect", "developer", "qa"), "provider/model"
+                ),
+            }
+            body = {**settings, "repository_id": 111}
+            assert (await client.post("projects", json=body)).status_code == 422
+            client.headers["Idempotency-Key"] = "register"
+            invalid_cases: tuple[dict[str, object], ...] = (
+                {"repository_id": True},
+                {"target_branch": "../main"},
+                {"board_id": owner},
+                {"models": {}},
+                {"token": owner},
+            )
+            for invalid in invalid_cases:
+                rejected = await client.post("projects", json=body | invalid)
+                assert rejected.status_code == 422 and owner not in rejected.text
+            first, retry = await asyncio.gather(
+                *(client.post("projects", json=body) for _ in range(2))
+            )
+            assert first.status_code == retry.status_code == 201
+            assert first.json() == retry.json()
+            assert (
+                first.json()["merge_mode"] == "manual" and first.json()["version"] == 1
+            )
+            assert owner not in first.text
+            assert (
+                await client.post("projects", json=body | {"repository_id": 112})
+            ).status_code == 409
+            client.headers["Idempotency-Key"] = "duplicate"
+            assert (await client.post("projects", json=body)).status_code == 409
+            path = f"projects/{first.json()['id']}"
+            change = settings | {"expected_version": 1, "merge_mode": "automatic"}
+            client.headers["Idempotency-Key"] = "edit"
+            edited = await client.put(path, json=change)
+            assert (
+                edited.json()["version"] == 2
+                and edited.json()["merge_mode"] == "automatic"
+            )
+            assert (await client.put(path, json=change)).json() == edited.json()
+            client.headers["Idempotency-Key"] = "stale"
+            assert (await client.put(path, json=change)).status_code == 409
+            client.headers["Idempotency-Key"] = "register"
+            assert (await client.post("projects", json=body)).json() == first.json()
+            assert (await client.get("projects")).json() == [edited.json()]
     finally:
         await db.dispose()

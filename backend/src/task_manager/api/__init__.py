@@ -1,6 +1,166 @@
+import argparse
+import os
+import secrets
+import time
+from typing import Annotated, Any, Literal
+
+import uvicorn
+from fastapi import FastAPI, Header, Path, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy.ext.asyncio import AsyncEngine
+from starlette.middleware.base import RequestResponseEndpoint
+
+from task_manager.adapters.postgres import development_engine
+from task_manager.adapters.postgres.projects import Conflict, projects, save
 from task_manager.settings import load_settings
+
+PREFIX = "/api/v1"
+TTL = 3600
+MAX_ID = 2**63 - 1
+ModelId = Annotated[
+    str,
+    Field(
+        max_length=160,
+        pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]*/[a-zA-Z0-9][a-zA-Z0-9._-]*(:[a-zA-Z0-9_-]+)?$",
+    ),
+]
+Key = Annotated[
+    str, Header(alias="Idempotency-Key", pattern=r"^[a-zA-Z0-9._-]{1,128}$")
+]
+
+
+class Models(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    manager: ModelId
+    architect: ModelId
+    developer: ModelId
+    qa: ModelId
+
+
+class SettingsCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    expected_version: int = Field(ge=0, le=MAX_ID)
+    target_branch: str = Field(
+        max_length=255, pattern=r"^[a-zA-Z0-9_][a-zA-Z0-9_./-]*$"
+    )
+    board_id: str = Field(max_length=128, pattern=r"^PVT_[a-zA-Z0-9_-]+$")
+    models: Models
+    merge_mode: Literal["manual", "automatic"] = "manual"
+
+    @field_validator("target_branch")
+    @classmethod
+    def branch(cls, value: str) -> str:
+        if (
+            ".." in value
+            or value.endswith(".")
+            or value == "HEAD"
+            or any(
+                not part or part.startswith(".") or part.endswith(".lock")
+                for part in value.split("/")
+            )
+        ):
+            raise ValueError("Invalid branch")
+        return value
+
+
+class Registration(SettingsCommand):
+    repository_id: int = Field(gt=0, le=MAX_ID)
+
+
+def error(status: int) -> JSONResponse:
+    return JSONResponse({"detail": "Request rejected"}, status_code=status)
+
+
+def create_app(db: AsyncEngine, owner: str, port: int = 8000) -> FastAPI:
+    if (
+        len(owner) < 32
+        or not owner.isascii()
+        or not owner.isprintable()
+        or " " in owner
+    ):
+        raise SystemExit(
+            "Set TASK_MANAGER_OWNER_TOKEN to a random token of at least 32 characters"
+        )
+    host = "127.0.0.1" + (f":{port}" if port != 80 else "")
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=PREFIX + "/openapi.json")
+    sessions: dict[str, tuple[str, float]] = {}
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next: RequestResponseEndpoint) -> Response:
+        headers = request.headers
+        write = request.method != "GET"
+        origins = headers.getlist("origin")
+        if headers.getlist("host") != [host] or (
+            (write or origins) and origins != ["http://" + host]
+        ):
+            return error(403)
+        if request.url.path != PREFIX + "/session" or request.method != "POST":
+            session = sessions.get(request.cookies.get("owner", ""))
+            if not session or session[1] <= time.monotonic():
+                return error(401)
+            if write and headers.getlist("x-csrf-token") != [session[0]]:
+                return error(403)
+        try:
+            response = await call_next(request)
+        except Conflict:
+            return error(409)
+        except Exception:  # noqa: BLE001 - prevent provider and database errors reaching clients
+            return error(500)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(request: Request, exc: RequestValidationError) -> Response:
+        return error(422)
+
+    @app.post(PREFIX + "/session", response_model=None)
+    async def login(request: Request, response: Response) -> Response | dict[str, str]:
+        if not secrets.compare_digest(
+            request.headers.get("authorization", "").encode(),
+            f"Bearer {owner}".encode(),
+        ):
+            return error(401)
+        sid, csrf = secrets.token_urlsafe(), secrets.token_urlsafe()
+        sessions.clear()
+        sessions[sid] = (csrf, time.monotonic() + TTL)
+        response.set_cookie(
+            "owner", sid, httponly=True, samesite="strict", max_age=TTL, path=PREFIX
+        )
+        return {"csrf": csrf}
+
+    @app.get(PREFIX + "/projects")
+    async def listing() -> list[dict[str, Any]]:
+        return await projects(db)
+
+    @app.post(PREFIX + "/projects", status_code=201)
+    async def register(command: Registration, key: Key) -> dict[str, Any]:
+        return await save(db, key, None, command.model_dump())
+
+    @app.put(PREFIX + "/projects/{project_id}")
+    async def update(
+        project_id: Annotated[int, Path(gt=0, le=MAX_ID)],
+        command: SettingsCommand,
+        key: Key,
+    ) -> dict[str, Any]:
+        return await save(db, key, project_id, command.model_dump())
+
+    return app
 
 
 def main() -> None:
     settings = load_settings()
-    print(f"API configuration valid for 127.0.0.1:{settings.api_port}")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--check", action="store_true")
+    if parser.parse_args().check:
+        print(f"API configuration valid for 127.0.0.1:{settings.api_port}")
+        return
+    token = os.environ.pop("TASK_MANAGER_OWNER_TOKEN", "")
+    uvicorn.run(
+        create_app(development_engine(), token, settings.api_port),
+        host="127.0.0.1",
+        port=settings.api_port,
+        proxy_headers=False,
+        access_log=False,
+    )

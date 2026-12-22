@@ -119,12 +119,12 @@ Reported total for six calls was USD 0.0002785. The proof uses synthetic source 
 
 From the repository root with Git, Make, Docker and uv 0.14.0 on PATH, run `make quality`. The first run downloads Python 3.13 if needed, locked dependencies and the pinned fixture image. PR CI runs the same command with read-only repository access. The test phase uses offline uv, scripted models and mock HTTP responses. No OpenRouter key or database is required.
 
-The CLI assembles the proof with local workspace, runner and agent adapters. The application workflow depends on interfaces and domain values. The domain uses only the Python standard library. The API startup and worker --check command validate settings and exit.
+The CLI assembles the proof with local workspace, runner and agent adapters. The application workflow depends on interfaces and domain values. The domain uses only the Python standard library. The API and worker `--check` commands validate settings and exit.
 
 Settings come from the process environment. The optional root `.env.example` shows defaults. The API port accepts 1–65535, the polling interval accepts positive values up to 3600 seconds and the Docker timeout accepts positive values up to 30 seconds.
 
 ```sh
-backend/.venv/bin/task-manager-api
+backend/.venv/bin/task-manager-api --check
 backend/.venv/bin/task-manager-worker --check
 backend/.venv/bin/task-manager
 TASK_MANAGER_CHECK_TIMEOUT=invalid backend/.venv/bin/task-manager-worker
@@ -228,3 +228,37 @@ Checks use the same disposable non-root sandbox as the fixture. The time budget 
 A nonzero test result is a failure. Timeout uses code 124 with the timeout flag. Docker launch errors (125–127), lost infrastructure and unavailable images are infrastructure outcomes. Investigate those before retrying. Treat test code as untrusted. Container isolation does not guarantee that a repository's own tests are meaningful.
 
 After setup run `cd backend && uv run --locked pytest tests/test_registry.py tests/test_postgres.py::test_workspaces tests/test_runner.py -q`.
+
+### Local projects API (P1-12)
+
+Run `make db-up` and `make db-migrate`. Use a random owner token from a password manager with at least 32 printable ASCII characters excluding spaces. Run in Bash with tracing disabled.
+
+```bash
+(
+  read -rsp 'Owner token: ' TASK_MANAGER_OWNER_TOKEN
+  echo
+  export TASK_MANAGER_OWNER_TOKEN
+  backend/.venv/bin/task-manager-api
+)
+```
+
+Use `http://127.0.0.1:8000/api/v1` by default. Every write needs the exact Origin `http://127.0.0.1:8000`. POST to `/session` with `Authorization: Bearer <owner token>`. Keep the HttpOnly cookie and send the returned `csrf` value as `X-CSRF-Token` on project writes. Signing in again, restarting the API or reaching one hour invalidates the session. Use a trusted local machine only.
+
+GET `/openapi.json` for schemas and GET `/projects` for current versions. Supply a new `Idempotency-Key` for each project command. Reuse it for retries with the same validated input. POST `/projects` with a numeric GitHub repository ID and initial settings, for example
+
+```json
+{
+  "repository_id": 123,
+  "expected_version": 0,
+  "target_branch": "develop",
+  "board_id": "PVT_example",
+  "models": {
+    "manager": "provider/model",
+    "architect": "provider/model",
+    "developer": "provider/model",
+    "qa": "provider/model"
+  }
+}
+```
+
+PUT `/projects/{project_id}` replaces settings. Omit repository_id and use the current version. Omitted merge_mode defaults to manual. Choosing automatic records a preference only. Registration checks formats locally. Remote existence, permissions, model availability and merge enforcement belong to later integrations.
