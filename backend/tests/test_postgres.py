@@ -24,11 +24,13 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from task_manager.adapters.agents.context import RoleGateway
 from task_manager.adapters.github import Report, Target
+from task_manager.adapters.github.merge import GitHubMerge
 from task_manager.adapters.github.publication import Publication
 from task_manager.adapters.github.pulls import Drift, GitHubPulls, Review, validate_tree
 from task_manager.adapters.postgres import engine
 from task_manager.adapters.postgres.context import ContextStore
 from task_manager.adapters.postgres.execution import Execution
+from task_manager.adapters.postgres.merge import merge
 from task_manager.adapters.postgres.publication import publish
 from task_manager.adapters.postgres.pulls import submit
 from task_manager.adapters.postgres.queue import PostgresQueue
@@ -1484,5 +1486,239 @@ async def pull_scenario(url: URL, root: Path, monkeypatch: pytest.MonkeyPatch) -
             assert await submit(db, 1, root, api) is None
             require(await store.get(1), "paused")
             assert len(pulls) == pushes == 1
+    finally:
+        await db.dispose()
+
+
+@pytest.mark.docker
+def test_merge(disposable_url: URL) -> None:
+    asyncio.run(merge_scenario(disposable_url))
+
+
+async def merge_scenario(url: URL) -> None:
+    db = engine(url)
+    store = Execution(db)
+    base, head, sha = "a" * 40, "b" * 40, "c" * 40
+    protection: dict[str, Any] = {}
+    writes: list[int] = []
+    pr: dict[str, Any] = {}
+    lost = False
+
+    async def github(request: httpx.Request) -> httpx.Response:
+        if request.method == "PUT":
+            assert request.url.path == "/repos/octo/test/pulls/7/merge"
+            assert json.loads(request.content) == {"sha": head, "merge_method": "merge"}
+            async with db.connect() as c:
+                assert (
+                    await c.scalar(
+                        text("""SELECT count(*) FROM external_operations WHERE
+                    project_id=:p AND operation_key LIKE 'merge:%' AND state='pending'"""),
+                        {"p": pr["repository"]["databaseId"]},
+                    )
+                    == 1
+                )
+            writes.append(pr["repository"]["databaseId"])
+            if lost:
+                pr["state"] = "MERGED"
+                pr["repository"]["ref"]["target"]["oid"] = (
+                    "d" * 40 if writes[-1] in (6, 8) else sha
+                )
+                if writes[-1] == 7:
+                    pr["baseRefName"] = "main"
+                raise httpx.ReadTimeout("Lost merge response")
+            return httpx.Response(200, json={"merged": True})
+        if request.method == "GET":
+            if "/compare/" in request.url.path:
+                assert (
+                    request.url.path == f"/repos/octo/test/compare/{sha}..." + "d" * 40
+                )
+                return httpx.Response(
+                    200,
+                    json={
+                        "status": "ahead" if writes[-1] == 6 else "diverged",
+                        "merge_base_commit": {"sha": sha},
+                    },
+                )
+            assert request.url.path == "/repos/octo/test/branches/develop/protection"
+            return (
+                httpx.Response(200, json=protection)
+                if protection
+                else httpx.Response(404)
+            )
+        assert (
+            request.url.path == "/graphql"
+            and json.loads(request.content)["variables"]["id"] == "PR_7"
+        )
+        return httpx.Response(200, json={"data": {"node": pr}})
+
+    async def seed(project: int) -> Run:
+        branch = f"feature/run-{project}-" + "1" * 32
+        async with db.begin() as c:
+            for sql in [
+                """INSERT INTO projects(repository_id,target_branch,role_policy)
+                    VALUES(:p,'develop','{"checks":["python.syntax"],"files":["a.py"]}')""",
+                "INSERT INTO plan_revisions(project_id,revision,status) VALUES(:p,1,'approved')",
+                """INSERT INTO tickets(project_id,revision,ticket_id,position,description,acceptance_criteria,issue_id,issue_number,board_item_id)
+                    VALUES(:p,1,'A',1,'add','["sum"]',101,23,'card')""",
+                "INSERT INTO approvals(project_id,revision,approved) VALUES(:p,1,true)",
+                "INSERT INTO publication_jobs(project_id,revision,state) VALUES(:p,1,'done')",
+                """INSERT INTO external_operations(operation_id,project_id,operation_key,state,result)
+                    VALUES(:branch,:p,:key,'confirmed',CAST(:result AS jsonb))""",
+            ]:
+                await c.execute(
+                    text(sql),
+                    {
+                        "p": project,
+                        "branch": branch,
+                        "key": f"pr:{project}:{head}",
+                        "result": json.dumps(
+                            {"number": 7, "node": "PR_7", "head": head}
+                        ),
+                    },
+                )
+        r = require(await store.claim(project, base), "developing")
+        async with db.begin() as c:
+            await c.execute(
+                text("""UPDATE ticket_runs SET checkout_path=:path,feature_branch=:branch,
+                context_snapshot='{"files":{"a.py":"a=1"}}',pr_number=7 WHERE id=:id"""),
+                {
+                    "path": f"/fixture/{project}/" + "1" * 32,
+                    "branch": branch,
+                    "id": r.id,
+                },
+            )
+        r = require(await store.get(r.id), "developing")
+        r = require(await store.freeze(r, head), "verifying")
+        await evidence(db, r, "failed")
+        r = require(await store.verify(r, head), "developing")
+        r = require(await store.freeze(r, head), "verifying")
+        await evidence(db, r)
+        require(await store.verify(r, head, "accept"), "pr_pending")
+        async with db.begin() as c:
+            await c.execute(
+                text("UPDATE ticket_runs SET state='awaiting_merge' WHERE id=:id"),
+                {"id": r.id},
+            )
+        pr.update(
+            id="PR_7",
+            number=7,
+            state="OPEN",
+            isDraft=False,
+            mergeStateStatus="CLEAN",
+            headRefName=branch,
+            headRefOid=head,
+            baseRefName="develop",
+            headRepository={"id": "R1"},
+            repository={
+                "id": "R1",
+                "databaseId": project,
+                "nameWithOwner": "octo/test",
+                "ref": {"target": {"oid": base}},
+            },
+            commits={
+                "nodes": [
+                    {"commit": {"oid": head, "statusCheckRollup": {"state": "SUCCESS"}}}
+                ]
+            },
+            mergeCommit={
+                "oid": sha,
+                "parents": {"nodes": [{"oid": base}, {"oid": head}]},
+            },
+        )
+        return require(await store.get(r.id), "awaiting_merge")
+
+    try:
+        async with db.begin() as c:
+            await c.run_sync(migrate, "head")
+        async with httpx.AsyncClient(
+            base_url="https://api.github.com",
+            headers={"Authorization": "Bearer synthetic-marker"},
+            transport=httpx.MockTransport(github),
+        ) as client:
+            api = GitHubMerge(client, "octo", "test")
+            r = await seed(1)
+            assert await merge(db, 1, api) == r
+            assert await merge(db, 1, api, base) == r
+            assert not writes
+            pending = require(await merge(db, 1, api, head), "confirming")
+            assert pending.approval == head and writes == [1]
+            await db.dispose()
+            assert await merge(db, 1, api) == pending
+            assert await store.claim(1, base) is None
+            pr["state"] = "CLOSED"
+            require(await merge(db, 1, api), "paused")
+            r = await seed(2)
+            async with db.begin() as c:
+                await c.execute(
+                    text("UPDATE projects SET merge_mode='automatic' WHERE id=2")
+                )
+            assert await merge(db, 2, api) == r
+            protection.update(
+                required_status_checks={"strict": False, "contexts": ["quality"]},
+                enforce_admins={"enabled": True},
+            )
+            assert await merge(db, 2, api) == r
+            protection["required_status_checks"]["strict"] = True
+            pr["mergeStateStatus"] = "BEHIND"
+            assert await merge(db, 2, api) == r
+            pr["mergeStateStatus"] = "CLEAN"
+            checks = pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
+            checks["state"] = "FAILURE"
+            assert await merge(db, 2, api) == r
+            assert writes == [1]
+            checks["state"] = "SUCCESS"
+            lost = True
+            await asyncio.gather(merge(db, 2, api), merge(db, 2, api))
+            require(await merge(db, 2, api), "merged")
+            assert writes == [1, 2]
+            async with db.connect() as c:
+                assert (
+                    await c.scalar(
+                        text(
+                            "SELECT count(*) FROM ticket_runs WHERE released_at IS NOT NULL"
+                        )
+                    )
+                    == 1
+                )
+                assert (
+                    await c.scalar(
+                        text(
+                            """SELECT count(*) FROM events WHERE payload->>'state'='merged'"""
+                        )
+                    )
+                    == 1
+                )
+            for i in (3, 4):
+                r = await seed(i)
+                require(await store.approve(r, head), "awaiting_merge")
+                if i == 3:
+                    pr["headRefOid"] = sha
+                else:
+                    pr["repository"]["ref"]["target"]["oid"] = sha
+                blocked = require(await merge(db, i, api), "blocked")
+                assert blocked.approval is None
+                refreshed = require(
+                    await store.owner_rebase(blocked, base), "verifying"
+                )
+                assert (
+                    refreshed.corrections == 1
+                    and await store.verify(refreshed, head, "accept") is None
+                )
+            await seed(5)
+            pr["repository"]["ref"]["target"]["oid"] = sha
+            pr["state"] = "MERGED"
+            require(await merge(db, 5, api), "paused")
+            await seed(6)
+            await merge(db, 6, api, head)
+            assert writes == [1, 2, 6]
+            require(await store.get(6), "merged")
+            for project in (7, 8):
+                await seed(project)
+                require(await merge(db, project, api, head), "blocked")
+                assert await store.claim(project, base) is None
+            stale = await seed(9)
+            await evidence(db, stale, "failed")
+            require(await merge(db, 9, api, head), "blocked")
+            assert writes == [1, 2, 6, 7, 8]
     finally:
         await db.dispose()

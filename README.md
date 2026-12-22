@@ -349,3 +349,17 @@ Submission requires a published ticket, current passing runner evidence and an a
 Repeat the command to reconcile a pending submission or inspect an awaiting PR. The controller checks operation records, branch tips, PR identity and its operation marker. It retains the project slot on drift, unexpected closure or unresolved outcomes. Review paused runs before owner resumption. No merge is performed.
 
 Run `cd backend && uv run --locked pytest -q tests/test_postgres.py -k 'pull_submission or forbidden_diff'` for local verification with disposable Git repositories, PostgreSQL and HTTPX doubles.
+
+### Manual and automatic merge (P1-19)
+
+This trusted controller command can **merge a GitHub pull request**. Supply the P1-16 user or installation credential only to the controller. Use `--organization` for installations. Review the PR and full SHA first. The default manual mode records the owner's explicit approval of that SHA.
+
+```bash
+backend/.venv/bin/python -m task_manager.worker.merge RUN_ID OWNER REPOSITORY --approve REVIEWED_HEAD_SHA
+```
+
+Omit `--approve` to use an existing matching approval or the project's automatic policy. Automatic authorization requires explicit project opt-in, visible classic branch protection with required checks, strict up-to-date enforcement and administrator enforcement. Ruleset-only protection cannot currently authorize automatic dispatch. Both paths require fresh runner and QA evidence, a clean GitHub merge state and a successful head check rollup.
+
+The worker reserves one operation and sends GitHub the expected head SHA. Rerunning the command in `confirming` only reads the outcome. It releases the slot after verifying the stored PR identity, merged state, intended branch, merge parents and target ancestry. This supports merge commits. A changed head or base invalidates prior evidence and approval. Re-verification retains the correction count. Unexpected closure or an external merge pauses the run for owner review.
+
+Run `cd backend && uv run --locked pytest -q tests/test_postgres.py::test_merge` with disposable PostgreSQL and synthetic HTTP responses.
