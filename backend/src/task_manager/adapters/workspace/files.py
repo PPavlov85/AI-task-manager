@@ -21,7 +21,7 @@ class Conflict(Exception):
     """Keep the checkout intact for owner review."""
 
 
-def git(root: Path, *args: str) -> bytes:
+def git(root: Path, *args: str, timeout: float = 30) -> bytes:
     return subprocess.run(
         [
             "git",
@@ -46,7 +46,7 @@ def git(root: Path, *args: str) -> bytes:
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         check=True,
-        timeout=30,
+        timeout=timeout,
     ).stdout
 
 

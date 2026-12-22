@@ -103,6 +103,7 @@ class ContextStore:
                         await conn.scalars(
                             text("""
                     SELECT json_build_object('candidate',c.candidate_sha,'exit',c.exit_code,
+                        'check',c.check_id,'image',c.image_digest,'outcome',c.outcome,'digest',c.output_digest,
                         'timeout',c.timed_out,'output',c.output)::text
                     FROM checks c JOIN attempts a ON a.id=c.attempt_id
                     WHERE a.run_id=:run AND a.attempt=:attempt
