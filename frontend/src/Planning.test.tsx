@@ -1,0 +1,197 @@
+import "@testing-library/jest-dom/vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import Planning from "./Planning";
+import type { Schema } from "./api";
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+const github = {
+  owner: "octo",
+  repository: "demo",
+  owner_type: "user",
+  project_number: 3,
+} as const;
+const project: Schema["Project"] = {
+  id: 1,
+  version: 1,
+  repository_id: 17,
+  board_id: "PVT_demo",
+  models: {},
+  target_branch: "develop",
+  merge_mode: "manual",
+  spending_cents: 0,
+  github,
+};
+const draft: Schema["PlanningView"] = {
+  github,
+  version: 2,
+  revision: 1,
+  status: "draft",
+  publication: null,
+  ready: false,
+  turns: [
+    {
+      owner: "Build a calculator",
+      manager: {
+        goal: "Plan the calculator",
+        requirements: ["Add", "Document"],
+      },
+    },
+  ],
+  tickets: ["Add", "Document"].map((description, i) => ({
+    ticket_id: "T" + (i + 1),
+    description,
+    acceptance_criteria: ["Verify " + description],
+    dependencies: i ? ["T1"] : [],
+    published: false,
+    issue_number: null,
+  })),
+};
+function open(view: Schema["PlanningView"] | null = draft) {
+  const client = new QueryClient();
+  const state = { view, code: 200 };
+  const send = vi.fn(async (url: string, init: RequestInit) => {
+    if (url.endsWith("/planning"))
+      return state.view
+        ? Response.json(state.view)
+        : Response.json({}, { status: 500 });
+    return Response.json({}, { status: state.code });
+  });
+  vi.stubGlobal("fetch", send);
+  render(
+    <QueryClientProvider client={client}>
+      <Planning project={project} csrf="csrf" expire={vi.fn()} />
+    </QueryClientProvider>,
+  );
+  return { state, send, user: userEvent.setup(), client };
+}
+it("recovers from a failed read and sends the first message by keyboard", async () => {
+  const { state, send, user } = open(null);
+  state.view = {
+    ...draft,
+    version: 1,
+    tickets: [],
+    turns: [],
+    revision: null,
+    status: null,
+  };
+  await user.click(await screen.findByText("Retry"));
+  expect(await screen.findByText("No plan yet")).toBeVisible();
+  await user.type(
+    screen.getByLabelText("Message Manager"),
+    "Build a calculator",
+  );
+  state.view = draft;
+  await user.tab();
+  await user.keyboard("{Enter}");
+  expect(await screen.findByText("Plan the calculator")).toBeVisible();
+  expect(send).toHaveBeenCalledWith(
+    "/api/v1/projects/1/messages",
+    expect.objectContaining({
+      body: JSON.stringify({
+        message: "Build a calculator",
+        expected_version: 1,
+      }),
+    }),
+  );
+});
+it("locks stale controls on a conflict and reloads the new revision", async () => {
+  const { state, user } = open();
+  await user.click(await screen.findByText("Edit tickets"));
+  await user.type(screen.getByLabelText("Description for T1"), " numbers");
+  state.code = 409;
+  await user.click(screen.getByText("Save new revision"));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "changed elsewhere",
+  );
+  expect(screen.getByText("Save new revision")).toBeDisabled();
+  expect(screen.getByLabelText("Description for T1")).toHaveValue(
+    "Add numbers",
+  );
+  state.view = { ...draft, revision: 2, version: 3 };
+  await user.click(screen.getByText("Reload plan"));
+  expect(await screen.findByText("Revision 2")).toBeVisible();
+  expect(screen.getByText("Approve entire revision 2")).toBeDisabled();
+});
+it("invalidates a checked approval on concurrent edits", async () => {
+  const { client, user } = open();
+  await user.click(await screen.findByRole("checkbox"));
+  client.setQueryData(["planning", 1], { ...draft, version: 3, revision: 2 });
+  await screen.findByText("Reload plan");
+  expect(screen.getByText("Approve entire revision 1")).toBeDisabled();
+  expect(screen.getByText("Refuse revision")).toBeDisabled();
+});
+it("allows refusal and editing without approving the refused plan", async () => {
+  const { state, user, send } = open();
+  const refuse = await screen.findByText("Refuse revision");
+  state.view = { ...draft, status: "refused", version: 3 };
+  await user.click(refuse);
+  await screen.findByText("refused");
+  expect(screen.queryByText(/Approve entire/)).toBeNull();
+  await user.click(screen.getByText("Edit tickets"));
+  await user.click(screen.getByRole("button", { name: "Move T2 up" }));
+  await user.click(screen.getByLabelText("T1"));
+  state.view = { ...draft, version: 4, revision: 2 };
+  await user.click(screen.getByText("Save new revision"));
+  await screen.findByText("Revision 2");
+  const edit = send.mock.calls.find(([, init]) => init.method === "PUT")!;
+  expect(JSON.parse(String(edit[1].body))).toMatchObject({
+    expected_version: 3,
+    tickets: [{ ticket_id: "T2", dependencies: [] }, { ticket_id: "T1" }],
+  });
+});
+it("requires whole-plan approval and waits for every mapping", async () => {
+  const { state, user, send, client } = open();
+  const approve = await screen.findByText("Approve entire revision 1");
+  expect(approve).toBeDisabled();
+  expect(screen.getByText("Depends on T1")).toBeVisible();
+  await user.click(screen.getByRole("checkbox"));
+  state.view = {
+    ...draft,
+    version: 3,
+    status: "approved",
+    publication: "paused",
+    tickets: [
+      { ...draft.tickets[0], issue_number: 23, published: true },
+      draft.tickets[1],
+    ],
+  };
+  await user.click(approve);
+  await screen.findByText("1 of 2 published");
+  expect(send).toHaveBeenCalledWith(
+    "/api/v1/projects/1/plans/1/approve",
+    expect.objectContaining({
+      body: '{"expected_version":2}',
+      headers: expect.objectContaining({
+        "Idempotency-Key": expect.any(String),
+        "X-CSRF-Token": "csrf",
+      }),
+    }),
+  );
+  expect(screen.getByText(/Execution locked/)).toBeVisible();
+  expect(screen.getByText("#23")).toHaveAttribute(
+    "href",
+    "https://github.com/octo/demo/issues/23",
+  );
+  expect(screen.getByText("GitHub Project")).toHaveAttribute(
+    "href",
+    "https://github.com/users/octo/projects/3",
+  );
+  client.setQueryData(["planning", 1], {
+    ...state.view,
+    publication: "done",
+    ready: true,
+    tickets: state.view.tickets.map((t, i) => ({
+      ...t,
+      published: true,
+      issue_number: 23 + i,
+    })),
+  });
+  expect(await screen.findByText("Revision ready for execution")).toBeVisible();
+  expect(screen.getByText("2 of 2 published")).toBeVisible();
+});

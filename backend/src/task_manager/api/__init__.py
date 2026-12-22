@@ -20,9 +20,10 @@ from starlette.middleware.base import RequestResponseEndpoint
 from task_manager.adapters.agents.planning import OfflinePlanning
 from task_manager.adapters.github import PreflightError, Target, preflight
 from task_manager.adapters.postgres import development_engine, events
-from task_manager.adapters.postgres.planning import command, read
+from task_manager.adapters.postgres.planning import command, read, workspace
 from task_manager.adapters.postgres.projects import Conflict, projects, save
 from task_manager.application.context import Gateway
+from task_manager.application.contracts import Brief, Ticket
 from task_manager.application.planning import Edit, Message, Version
 from task_manager.settings import load_settings
 
@@ -112,6 +113,27 @@ class Project(BaseModel):
     merge_mode: str
     spending_cents: int = 0
     github: GitHubTarget | None = None
+
+
+class Turn(BaseModel):
+    owner: str
+    manager: Brief | str
+
+
+class ReviewTicket(Ticket):
+    issue_number: int | None
+    published: bool
+
+
+class PlanningView(BaseModel):
+    version: int
+    github: GitHubTarget | None
+    turns: list[Turn]
+    revision: int | None
+    status: str | None
+    publication: str | None
+    tickets: list[ReviewTicket]
+    ready: bool
 
 
 def error(status: int) -> JSONResponse:
@@ -259,6 +281,10 @@ def create_app(
     gateway = planner or OfflinePlanning()
     base = PREFIX + "/projects/{project_id}"
     plan_path = base + "/plans/{revision}"
+
+    @app.get(base + "/planning", response_model=PlanningView)
+    async def planning(project_id: ProjectId) -> dict[str, Any]:
+        return await workspace(db, project_id)
 
     @app.get(base + "/messages")
     async def thread(project_id: ProjectId) -> dict[str, Any]:

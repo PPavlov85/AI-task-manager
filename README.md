@@ -393,3 +393,13 @@ Open [the local workspace](http://127.0.0.1:8000/) and sign in with the owner to
 Enter the repository as `owner/repository`, its target branch and the number from the GitHub Project URL. Verify access before saving. Verification is bound to the session and target for five minutes. Automatic merge requires a clean preflight and the worker independently checks again before merging. Manual approval is the default. Model suggestions are editable examples. Model availability is not checked here. The USD threshold is stored in integer cents and defaults to zero. Saving settings does not initiate inference or change a provider-side cap.
 
 Run `cd frontend && npm run types && npm test && npm run build` to regenerate the OpenAPI contract from the installed backend, run Vitest and check strict TypeScript before bundling. Commit `src/schema.ts` with API changes. CI checks the generated file for drift. Run `make quality` from the repository root for the backend.
+
+### Manager chat and plan review (P1-21)
+
+Open a registered project in the workspace and select **Manager & plan**. Each message starts a new draft. The offline Manager script treats separate requirement lines as separate tickets. The conversation contains only owner messages and Manager replies.
+
+Use **Edit tickets** to change descriptions, acceptance checks, dependencies or ordering. Saving creates a new revision. Refusal leaves execution locked and allows a revised draft. To queue publication, review every ticket, select the confirmation checkbox and approve the entire numbered revision. A concurrent change disables stale controls. Copy any unsaved edits you want to keep before reloading the latest plan.
+
+The screen refreshes every four seconds while open. It shows the publication job state, mapped ticket count and links for projects with GitHub details. Approval queues the publication job described in P1-17. Execution stays locked until the approved revision has a completed job and every ticket has an Issue and a Project item. The screen does not start a worker.
+
+Run `cd frontend && npm test && npm run build` for component tests and strict TypeScript checks. Run `make quality` at the repository root for the authenticated planning view and publication recovery tests.

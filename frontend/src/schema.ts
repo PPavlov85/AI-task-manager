@@ -75,6 +75,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/planning": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Planning */
+        get: operations["planning_api_v1_projects__project_id__planning_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/messages": {
         parameters: {
             query?: never;
@@ -183,6 +200,13 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** Brief */
+        Brief: {
+            /** Goal */
+            goal: string;
+            /** Requirements */
+            requirements: string[];
+        };
         /** Edit */
         Edit: {
             /** Expected Version */
@@ -234,6 +258,24 @@ export interface components {
             /** Qa */
             qa: string;
         };
+        /** PlanningView */
+        PlanningView: {
+            /** Version */
+            version: number;
+            github: components["schemas"]["GitHubTarget"] | null;
+            /** Turns */
+            turns: components["schemas"]["Turn"][];
+            /** Revision */
+            revision: number | null;
+            /** Status */
+            status: string | null;
+            /** Publication */
+            publication: string | null;
+            /** Tickets */
+            tickets: components["schemas"]["ReviewTicket"][];
+            /** Ready */
+            ready: boolean;
+        };
         /** Project */
         Project: {
             /** Id */
@@ -283,6 +325,21 @@ export interface components {
             /** Repository Id */
             repository_id: number;
         };
+        /** ReviewTicket */
+        ReviewTicket: {
+            /** Ticket Id */
+            ticket_id: string;
+            /** Description */
+            description: string;
+            /** Acceptance Criteria */
+            acceptance_criteria: string[];
+            /** Dependencies */
+            dependencies: string[];
+            /** Issue Number */
+            issue_number: number | null;
+            /** Published */
+            published: boolean;
+        };
         /** SettingsCommand */
         SettingsCommand: {
             /**
@@ -315,6 +372,13 @@ export interface components {
             acceptance_criteria: string[];
             /** Dependencies */
             dependencies: string[];
+        };
+        /** Turn */
+        Turn: {
+            /** Owner */
+            owner: string;
+            /** Manager */
+            manager: components["schemas"]["Brief"] | string;
         };
         /** ValidationError */
         ValidationError: {
@@ -526,6 +590,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Project"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    planning_api_v1_projects__project_id__planning_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanningView"];
                 };
             };
             /** @description Validation Error */

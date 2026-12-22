@@ -1,0 +1,512 @@
+import { useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ClipboardList,
+  ExternalLink,
+  Lock,
+  MessageCircle,
+  Send,
+} from "lucide-react";
+import { api, Failure, type Schema } from "./api";
+import "./planning.css";
+
+type View = Schema["PlanningView"];
+type Ticket = Schema["Ticket"];
+type Props = { project: Schema["Project"]; csrf: string; expire: () => void };
+type Action = "message" | "edit" | "approve" | "refuse";
+
+export default function Planning({ project, csrf, expire }: Props) {
+  const base = "projects/" + project.id;
+  const [generation, reload] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [conflict, setConflict] = useState(false);
+  const [error, setError] = useState("");
+  const key = useRef({ data: "", id: "" });
+  const query = useQuery({
+    queryKey: ["planning", project.id],
+    queryFn: ({ signal }) => api<View>(base + "/planning", { signal }),
+    retry: false,
+    refetchInterval: busy ? false : 4000,
+    refetchOnWindowFocus: true,
+    gcTime: 0,
+  });
+  useEffect(() => {
+    if (query.error instanceof Failure && query.error.status === 401) expire();
+  }, [query.error, expire]);
+  async function refresh() {
+    const result = await query.refetch();
+    if (result.isSuccess) {
+      setConflict(false);
+      setError("");
+      reload((x) => x + 1);
+    }
+  }
+  async function command(
+    action: Action,
+    version: number,
+    revision: number | null,
+    payload: object,
+  ) {
+    if (busy || conflict || query.isError) return;
+    setBusy(true);
+    setError("");
+    const path =
+      base +
+      (action === "message"
+        ? "/messages"
+        : "/plans/" + revision + (action === "edit" ? "" : "/" + action));
+    const body = JSON.stringify({ ...payload, expected_version: version });
+    if (key.current.data !== path + body)
+      key.current = { data: path + body, id: crypto.randomUUID() };
+    try {
+      await api(path, {
+        method: action === "edit" ? "PUT" : "POST",
+        body,
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": key.current.id,
+          "X-CSRF-Token": csrf,
+        },
+      });
+      await refresh();
+    } catch (err) {
+      if (err instanceof Failure && err.status === 401) {
+        expire();
+        return;
+      }
+      if (err instanceof Failure && err.status === 409) setConflict(true);
+      else
+        setError(
+          err instanceof Failure && err.status === 422
+            ? "Check the message, descriptions and acceptance checks. Dependencies must not form a cycle."
+            : "Could not confirm the change. Retry or reload the plan.",
+        );
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <main className="planning">
+      <div className="eyebrow">Project workspace</div>
+      <h1>
+        {project.github
+          ? project.github.owner + "/" + project.github.repository
+          : "Repository " + project.repository_id}
+      </h1>
+      {query.isPending && <p role="status">Loading conversation…</p>}
+      {query.isError && (
+        <div role="alert">
+          Could not load the latest plan.{" "}
+          <button onClick={() => void refresh()}>Retry</button>
+        </div>
+      )}
+      {error && <p role="alert">{error}</p>}
+      {query.data && (
+        <Review
+          key={generation}
+          data={query.data}
+          busy={busy || query.isError}
+          conflict={conflict}
+          refresh={refresh}
+          command={command}
+        />
+      )}
+    </main>
+  );
+}
+
+function Review({
+  data,
+  busy,
+  conflict,
+  refresh,
+  command,
+}: {
+  data: View;
+  busy: boolean;
+  conflict: boolean;
+  refresh: () => Promise<void>;
+  command: (a: Action, v: number, r: number | null, p: object) => Promise<void>;
+}) {
+  const [initial] = useState(data);
+  const stale =
+    conflict ||
+    initial.version !== data.version ||
+    initial.revision !== data.revision;
+  const view = stale ? initial : data;
+  const { turns, revision, status, version, tickets, github } = view;
+  const [message, setMessage] = useState("");
+  const [editing, edit] = useState<Ticket[] | null>(null);
+  const [checked, confirm] = useState(false);
+  const history = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (history.current)
+      history.current.scrollTop = history.current.scrollHeight;
+  }, [turns.length]);
+  const locked = stale || busy;
+  const act = (action: Action, payload: object = {}) =>
+    void command(action, version, revision, payload);
+  function change(i: number, values: Partial<Ticket>) {
+    edit(
+      (current) =>
+        current?.map((t, index) => (i === index ? { ...t, ...values } : t)) ??
+        null,
+    );
+  }
+  function shift(index: number, offset: number) {
+    if (!editing) return;
+    const next = [...editing];
+    const [ticket] = next.splice(index, 1);
+    next.splice(index + offset, 0, ticket);
+    edit(next);
+  }
+  const count = tickets.filter((t) => t.published).length;
+  const ready =
+    !locked &&
+    status === "approved" &&
+    view.ready &&
+    view.publication === "done" &&
+    count === tickets.length &&
+    count > 0;
+  const board =
+    github &&
+    "https://github.com/" +
+      (github.owner_type === "user" ? "users" : "orgs") +
+      "/" +
+      github.owner +
+      "/projects/" +
+      github.project_number;
+  return (
+    <>
+      {stale && (
+        <div role="alert">
+          This plan changed elsewhere. Review the latest revision before
+          continuing. Reloading discards unsaved edits.
+          <button onClick={() => void refresh()}>Reload plan</button>
+        </div>
+      )}
+      <div className="planColumns">
+        <section className="conversation">
+          <h2>
+            <MessageCircle />
+            Manager
+          </h2>
+          <div
+            className="history"
+            ref={history}
+            role="log"
+            aria-label="Conversation"
+          >
+            {!turns.length && (
+              <p>
+                Describe the change you want to make. Put each requirement on a
+                separate line to draft multiple tickets.
+              </p>
+            )}
+            {turns.map(({ owner, manager }, i) => (
+              <div key={i}>
+                <div className="bubble owner">
+                  <strong>You</strong>
+                  <p>{owner}</p>
+                </div>
+                <div className="bubble">
+                  <strong>Manager</strong>
+                  {typeof manager === "string" ? (
+                    <p>{manager}</p>
+                  ) : (
+                    <>
+                      <p>{manager.goal}</p>
+                      {manager.requirements.length > 0 &&
+                        manager.requirements.join("\n") !== manager.goal && (
+                          <ul>
+                            {manager.requirements.map((req, j) => (
+                              <li key={j}>{req}</li>
+                            ))}
+                          </ul>
+                        )}
+                    </>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!locked && !editing && message.trim())
+                act("message", { message: message.trim() });
+            }}
+          >
+            <label>
+              Message Manager
+              <textarea
+                rows={4}
+                maxLength={2048}
+                value={message}
+                onChange={(e) => setMessage(e.target.value)}
+                placeholder="Describe a change…"
+                disabled={locked || !!editing}
+              />
+            </label>
+            <small>Each message creates a new draft.</small>
+            <button
+              className="primary"
+              disabled={locked || !!editing || !message.trim()}
+            >
+              <Send />
+              Send message
+            </button>
+          </form>
+        </section>
+        <section className="review">
+          <h2>
+            <ClipboardList />
+            Plan review
+          </h2>
+          {revision === null ? (
+            <div className="empty">
+              <ClipboardList size={32} />
+              <h3>No plan yet</h3>
+              <p>Send a message to draft your first plan.</p>
+            </div>
+          ) : (
+            <>
+              <div className="revision">
+                <strong>Revision {revision}</strong>
+                <span>
+                  {tickets.length} {tickets.length === 1 ? "ticket" : "tickets"}
+                </span>
+                <b>{status}</b>
+              </div>
+              {status === "refused" && (
+                <p className="warning">
+                  Revision refused. Edit the tickets to create a new draft.
+                </p>
+              )}
+              {status === "approved" && (
+                <div className="publication" role="status">
+                  <strong>Publication · {view.publication ?? "waiting"}</strong>
+                  <progress
+                    aria-label="Tickets published"
+                    max={tickets.length || 1}
+                    value={count}
+                  />
+                  <div>
+                    {count} of {tickets.length} published
+                  </div>
+                  {board && (
+                    <a href={board} target="_blank" rel="noreferrer">
+                      GitHub Project <ExternalLink size={14} />
+                    </a>
+                  )}
+                  {view.publication === "paused" && (
+                    <p>
+                      Publication is paused. Review the publication job before
+                      resuming.
+                    </p>
+                  )}
+                </div>
+              )}
+              <fieldset disabled={locked}>
+                {(editing ?? tickets).map((ticket, i) => {
+                  const issue = tickets.find(
+                    (t) => t.ticket_id === ticket.ticket_id,
+                  )?.issue_number;
+                  return (
+                    <article key={ticket.ticket_id}>
+                      <div className="ticketHeading">
+                        <span>{i + 1}</span>
+                        <strong>{ticket.ticket_id}</strong>
+                        {editing ? (
+                          <>
+                            <button
+                              aria-label={"Move " + ticket.ticket_id + " up"}
+                              disabled={!i}
+                              onClick={() => shift(i, -1)}
+                            >
+                              <ArrowUp />
+                            </button>
+                            <button
+                              aria-label={"Move " + ticket.ticket_id + " down"}
+                              disabled={i === tickets.length - 1}
+                              onClick={() => shift(i, 1)}
+                            >
+                              <ArrowDown />
+                            </button>
+                          </>
+                        ) : issue && github ? (
+                          <a
+                            href={`https://github.com/${github.owner}/${github.repository}/issues/${issue}`}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            #{issue}
+                            <ExternalLink size={14} />
+                          </a>
+                        ) : null}
+                      </div>
+                      {editing ? (
+                        <>
+                          <label>
+                            Description for {ticket.ticket_id}
+                            <textarea
+                              value={ticket.description}
+                              onChange={(e) =>
+                                change(i, { description: e.target.value })
+                              }
+                            />
+                          </label>
+                          <label>
+                            Acceptance checks for {ticket.ticket_id} (one per
+                            line)
+                            <textarea
+                              value={ticket.acceptance_criteria.join("\n")}
+                              onChange={(e) =>
+                                change(i, {
+                                  acceptance_criteria:
+                                    e.target.value.split("\n"),
+                                })
+                              }
+                            />
+                          </label>
+                          {editing.length > 1 && (
+                            <fieldset>
+                              <legend>
+                                Dependencies for {ticket.ticket_id}
+                              </legend>
+                              {editing
+                                .filter((t) => t !== ticket)
+                                .map(({ ticket_id: id }) => (
+                                  <label className="tick" key={id}>
+                                    <input
+                                      type="checkbox"
+                                      checked={ticket.dependencies.includes(id)}
+                                      onChange={(e) =>
+                                        change(i, {
+                                          dependencies: e.target.checked
+                                            ? [...ticket.dependencies, id]
+                                            : ticket.dependencies.filter(
+                                                (d) => d !== id,
+                                              ),
+                                        })
+                                      }
+                                    />
+                                    {id}
+                                  </label>
+                                ))}
+                            </fieldset>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <h3>{ticket.description}</h3>
+                          <small>Acceptance checks</small>
+                          <ul>
+                            {ticket.acceptance_criteria.map((criterion, j) => (
+                              <li key={j}>{criterion}</li>
+                            ))}
+                          </ul>
+                          <p>
+                            Depends on{" "}
+                            {ticket.dependencies.join(", ") ||
+                              "no other tickets"}
+                          </p>
+                        </>
+                      )}
+                    </article>
+                  );
+                })}
+                {editing ? (
+                  <div className="actions">
+                    <button onClick={() => edit(null)}>Cancel</button>
+                    <button
+                      className="primary"
+                      disabled={editing.some(
+                        (t) =>
+                          !t.description.trim() ||
+                          t.acceptance_criteria.some((c) => !c.trim()),
+                      )}
+                      onClick={() => act("edit", { tickets: editing })}
+                    >
+                      Save new revision
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="actions">
+                      <button
+                        onClick={() => {
+                          confirm(false);
+                          edit(
+                            tickets.map(
+                              ({
+                                ticket_id,
+                                description,
+                                acceptance_criteria,
+                                dependencies,
+                              }) => ({
+                                ticket_id,
+                                description,
+                                acceptance_criteria,
+                                dependencies,
+                              }),
+                            ),
+                          );
+                        }}
+                      >
+                        Edit tickets
+                      </button>
+                      {status === "draft" && (
+                        <button
+                          className="refuse"
+                          onClick={() => act("refuse")}
+                        >
+                          Refuse revision
+                        </button>
+                      )}
+                    </div>
+                    {status === "draft" && (
+                      <>
+                        <label className="tick">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => confirm(e.target.checked)}
+                          />
+                          I reviewed all tickets in revision {revision}.
+                        </label>
+                        <button
+                          className="primary"
+                          disabled={!checked || !tickets.length}
+                          onClick={() => act("approve")}
+                        >
+                          Approve entire revision {revision}
+                        </button>
+                      </>
+                    )}
+                  </>
+                )}
+              </fieldset>
+            </>
+          )}
+          <small className="gate">
+            {ready ? (
+              <>
+                <Check />
+                Revision ready for execution
+              </>
+            ) : (
+              <>
+                <Lock />
+                Execution locked until the whole plan is approved and published.
+              </>
+            )}
+          </small>
+        </section>
+      </div>
+    </>
+  );
+}
