@@ -4,12 +4,15 @@ version = "0.1.0"
 requires-python = "==3.13.*"
 dependencies = [
     "alembic>=1.20.1",
+    "fastapi>=0.168.4",
+    "httpx>=0.29.0",
     "httpx2>=2.18.1",
     "openai>=3.74.1",
     "psycopg[binary]>=3.2,<4",
     "pydantic>=2.14.4",
     "pydantic-ai-slim[openrouter]>=2.83.0",
     "sqlalchemy[asyncio]>=2.0,<2.1",
+    "uvicorn>=0.58.0",
 ]
 
 [project.scripts]
