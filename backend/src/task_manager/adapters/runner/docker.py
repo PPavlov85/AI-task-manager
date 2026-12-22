@@ -1,8 +1,10 @@
 import os
+import re
 import selectors
 import subprocess
 import time
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -33,7 +35,31 @@ def _collect(
             output.extend(chunk[: OUTPUT_LIMIT - len(output)])
 
 
+@dataclass(frozen=True)
+class Profile:
+    image: str
+    command: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if not re.fullmatch(r"[a-z0-9._/-]+@sha256:[0-9a-f]{64}", self.image):
+            raise ValueError("image digest required")
+
+
+FIXTURE = Profile(IMAGE, ("python", "-IB", "-c", COMMAND))
+
+
 def run(candidate: Candidate, *, timeout: float = 10) -> Check:
+    return execute(
+        candidate.identity,
+        {MODULE: candidate.module, TEST: ACCEPTANCE},
+        FIXTURE,
+        timeout,
+    )
+
+
+def execute(
+    identity: str, sources: dict[str, bytes], profile: Profile, timeout: float
+) -> Check:
     if not 0 < timeout <= 30:
         raise ValueError("timeout must be in (0, 30]")
     if not os.environ.get("DOCKER_HOST", "unix:///var/run/docker.sock").startswith(
@@ -46,8 +72,15 @@ def run(candidate: Candidate, *, timeout: float = 10) -> Check:
         snapshot = Path(root) / "snapshot"
         snapshot.mkdir()
         snapshot.chmod(0o755)
-        for filename, contents in ((MODULE, candidate.module), (TEST, ACCEPTANCE)):
+        for filename, contents in sources.items():
+            if Path(filename).is_absolute() or ".." in Path(filename).parts:
+                raise ValueError("invalid snapshot path")
             file = snapshot / filename
+            file.parent.mkdir(parents=True, exist_ok=True)
+            for directory in file.parents:
+                if directory == snapshot:
+                    break
+                directory.chmod(0o755)
             file.write_bytes(contents)
             file.chmod(0o444)
 
@@ -73,14 +106,15 @@ def run(candidate: Candidate, *, timeout: float = 10) -> Check:
             "--mount",
             f"type=bind,src={snapshot},dst=/fixture,readonly",
             "--workdir=/fixture",
-            IMAGE,
-            "python",
-            "-IB",
-            "-c",
-            COMMAND,
+            profile.image,
+            *profile.command,
         ]
+        env = {"PATH": os.defpath}
+        if "DOCKER_HOST" in os.environ:
+            env["DOCKER_HOST"] = os.environ["DOCKER_HOST"]
         with subprocess.Popen(
             args,
+            env=env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -88,15 +122,16 @@ def run(candidate: Candidate, *, timeout: float = 10) -> Check:
             try:
                 status = _collect(process, output, timeout)
             except subprocess.TimeoutExpired:
-                return Check(candidate.identity, 124, bytes(output), True)
+                return Check(identity, 124, bytes(output), True)
             finally:
                 if process.poll() is None:
                     process.kill()
                     process.wait()
                     subprocess.run(
                         [*docker, "rm", "-f", name],
+                        env=env,
                         check=True,
                         timeout=10,
                         stdout=subprocess.DEVNULL,
                     )
-    return Check(candidate.identity, status, bytes(output), False)
+    return Check(identity, status, bytes(output), False)

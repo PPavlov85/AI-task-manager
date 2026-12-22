@@ -4,10 +4,13 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+from task_manager.adapters.runner import registry
 from task_manager.adapters.workspace import files
 from task_manager.adapters.workspace.worker import LocalTool
 from task_manager.application.worker import Claim
 from task_manager.application.workspace import Scope, Store
+from task_manager.domain.checks import Evidence
+from task_manager.settings import load_settings
 
 MAX_FILES = 64
 
@@ -93,6 +96,22 @@ class Tools:
         async with self._access("diff", name) as scope:
             base = scope.base
         return await asyncio.to_thread(files.diff, self.path, base, name)
+
+    async def check(self, check_id: str) -> Evidence:
+        async with self._access("check") as scope:
+            sha = scope.candidate_for(check_id)
+        evidence = await asyncio.to_thread(
+            registry.check,
+            self.path,
+            sha,
+            scope.files,
+            check_id,
+            load_settings().check_timeout,
+        )
+        if self.closed:
+            raise PermissionError("checkout lock released")
+        await self.checkout.store.record(self.claim, self.invocation, scope, evidence)
+        return evidence
 
     async def list_files(self) -> list[str]:
         async with self._access("read") as scope:

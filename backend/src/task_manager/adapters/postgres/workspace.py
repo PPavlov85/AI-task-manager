@@ -6,12 +6,13 @@ from pathlib import Path
 from uuid import uuid4
 
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from task_manager.adapters.postgres.queue import pause_claim
 from task_manager.application.context import TOOLS, versions
 from task_manager.application.worker import Claim
 from task_manager.application.workspace import Scope
+from task_manager.domain.checks import Evidence, Outcome
 
 
 class WorkspaceStore:
@@ -22,15 +23,23 @@ class WorkspaceStore:
     async def scope(
         self, claim: Claim, invocation: int, tool: str, root: Path
     ) -> AsyncIterator[Scope]:
+        async with self._locked(claim, invocation, tool, root) as (scope, _, _):
+            yield scope
+
+    @asynccontextmanager
+    async def _locked(
+        self, claim: Claim, invocation: int, tool: str, root: Path
+    ) -> AsyncIterator[tuple[Scope, AsyncConnection, int]]:
         async with self.db.begin() as conn:
             row = (
                 await conn.execute(
                     text("""
                 SELECT p.repository_id, p.role_policy, r.context_snapshot, r.checkout_path,
-                       r.feature_branch,r.base_sha,i.tools,i.role,i.policy_version
+                       a.id AS attempt_id,a.candidate_sha,r.feature_branch,r.base_sha,i.tools,i.role,i.policy_version
                 FROM jobs j JOIN ticket_runs r ON r.id=j.run_id
                 JOIN projects p ON p.id=r.project_id
                 JOIN role_invocations i ON i.run_id=r.id AND i.ticket_id=r.ticket_id
+                JOIN attempts a ON a.run_id=r.id AND a.attempt=i.attempt
                 WHERE j.id=:job AND j.run_id=:run AND r.project_id=:project
                   AND j.lease_owner=:owner AND j.generation=:generation
                   AND j.state='running' AND j.lease_until>clock_timestamp()
@@ -38,7 +47,7 @@ class WorkspaceStore:
                   AND i.id=:invocation AND i.attempt=(SELECT max(attempt) FROM attempts WHERE run_id=r.id)
                   AND (SELECT approved FROM approvals WHERE project_id=r.project_id
                       AND revision=r.revision AND run_id IS NULL ORDER BY id DESC LIMIT 1) IS TRUE
-                FOR UPDATE OF j,r
+                FOR UPDATE OF j,r,a
                 """),
                     {**vars(claim), "invocation": invocation},
                 )
@@ -80,7 +89,54 @@ class WorkspaceStore:
                     or branch != f"feature/run-{claim.run}-{path.name}"
                 ):
                     raise PermissionError("unexpected workspace location")
-            yield Scope(row.repository_id, path, row.base_sha, branch, allowed, fresh)
+            checks = policy.get("checks", [])
+            if not isinstance(checks, list) or not all(
+                isinstance(item, str) for item in checks
+            ):
+                raise PermissionError("invalid check policy")
+            approved = frozenset(
+                row.context_snapshot["policy"].get("checks", [])
+            ).intersection(checks)
+            yield (
+                Scope(
+                    row.repository_id,
+                    path,
+                    row.base_sha,
+                    branch,
+                    allowed,
+                    fresh,
+                    row.candidate_sha,
+                    approved,
+                ),
+                conn,
+                row.attempt_id,
+            )
+
+    async def record(
+        self, claim: Claim, invocation: int, scope: Scope, evidence: Evidence
+    ) -> None:
+        async with self._locked(claim, invocation, "check", scope.path.parent) as (
+            current,
+            conn,
+            attempt,
+        ):
+            evidence.require_candidate(current.candidate_for(evidence.check_id))
+            if current != scope:
+                raise PermissionError("workspace changed during check")
+            await conn.execute(
+                text("""
+                INSERT INTO checks(attempt_id,candidate_sha,check_id,image_digest,exit_code,
+                    output_digest,outcome,timed_out,output)
+                VALUES (:attempt,:candidate_sha,:check_id,:image_digest,:exit_code,
+                    :output_digest,:outcome,:timeout,'')
+                """),
+                {
+                    **vars(evidence),
+                    "attempt": attempt,
+                    "timeout": evidence.outcome == Outcome.TIMEOUT,
+                    "outcome": evidence.outcome.value,
+                },
+            )
 
     async def block(self, claim: Claim) -> None:
         await pause_claim(self.db, claim, "checkout needs owner review")

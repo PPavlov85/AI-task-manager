@@ -1,0 +1,129 @@
+"""Only controller-owned profiles select commands and images."""
+
+import re
+import subprocess
+import time
+from hashlib import sha256
+from pathlib import Path
+from types import MappingProxyType
+
+from task_manager.adapters.runner.docker import FIXTURE, IMAGE, Profile, execute
+from task_manager.adapters.workspace.files import LIMIT, document, git, permitted
+from task_manager.domain.checks import Evidence, Outcome
+from task_manager.domain.fixture import ACCEPTANCE, MODULE, TEST
+
+PROFILES = MappingProxyType(
+    {
+        "fixture.add": FIXTURE,
+        "python.syntax": Profile(
+            IMAGE,
+            (
+                "python",
+                "-IB",
+                "-c",
+                "from pathlib import Path\nfor p in Path('.').rglob('*.py'): compile(p.read_bytes(), str(p), 'exec')",
+            ),
+        ),
+        "python.unittest": Profile(
+            IMAGE,
+            (
+                "python",
+                "-IB",
+                "-c",
+                (
+                    "import unittest\n"
+                    "suite = unittest.defaultTestLoader.discover('/fixture')\n"
+                    "result = unittest.TextTestRunner().run(suite)\n"
+                    "raise SystemExit(0 if result.testsRun and result.wasSuccessful() else 1)"
+                ),
+            ),
+        ),
+    }
+)
+
+
+def snapshot(
+    root: Path, sha: str, names: frozenset[str], check_id: str, deadline: float
+) -> dict[str, bytes]:
+    def read_git(*args: str) -> bytes:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        return git(root, *args, timeout=remaining)
+
+    if not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", sha):
+        raise ValueError("full candidate SHA required")
+    if read_git("cat-file", "-t", sha).strip() != b"commit":
+        raise ValueError("candidate must be a commit")
+    if not 0 < len(names) <= 64 or not any(name.endswith(".py") for name in names):
+        raise ValueError("select 1-64 files including Python source")
+    result = {}
+    for name in sorted(names):
+        if not permitted(name):
+            raise PermissionError("restricted snapshot path")
+        entry = read_git("--literal-pathspecs", "ls-tree", "-z", sha, "--", name)
+        if not entry.startswith((b"100644 blob ", b"100755 blob ")):
+            raise ValueError("expected regular committed file")
+        blob = entry.split(b"\t", 1)[0].split()[2].decode()
+        if int(read_git("cat-file", "-s", blob)) > LIMIT:
+            raise ValueError("source exceeds check limit")
+        contents = read_git("cat-file", "blob", blob)
+        document(contents)
+        result[name] = contents
+    if check_id == "fixture.add":
+        if MODULE not in result or result.get(TEST, ACCEPTANCE) != ACCEPTANCE:
+            raise ValueError("expected the trusted fixture")
+        result = {MODULE: result[MODULE], TEST: ACCEPTANCE}
+    return result
+
+
+def check(
+    root: Path, sha: str, names: frozenset[str], check_id: str, timeout: float
+) -> Evidence:
+    profile = PROFILES.get(check_id)
+    if profile is None:
+        raise ValueError("unknown check profile")
+    if not 0 < timeout <= 30:
+        raise ValueError("invalid check timeout")
+    deadline = time.monotonic() + timeout
+    try:
+        try:
+            sources = snapshot(root, sha, names, check_id, deadline)
+        except PermissionError:
+            raise ValueError("snapshot access denied") from None
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        result = execute(sha, sources, profile, remaining)
+    except (TimeoutError, subprocess.TimeoutExpired):
+        return Evidence(
+            sha,
+            check_id,
+            profile.image.split("@")[1],
+            124,
+            sha256(b"").hexdigest(),
+            Outcome.TIMEOUT,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return Evidence(
+            sha,
+            check_id,
+            profile.image.split("@")[1],
+            125,
+            sha256(b"").hexdigest(),
+            Outcome.INFRASTRUCTURE,
+        )
+    if result.timed_out:
+        outcome = Outcome.TIMEOUT
+    elif result.exit_code in (125, 126, 127) or result.exit_code < 0:
+        outcome = Outcome.INFRASTRUCTURE
+    else:
+        outcome = Outcome.FAILED if result.exit_code else Outcome.PASSED
+    return Evidence(
+        sha,
+        check_id,
+        profile.image.split("@")[1],
+        result.exit_code,
+        sha256(result.output).hexdigest(),
+        outcome,
+    )

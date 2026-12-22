@@ -491,7 +491,7 @@ async def workspaces(url: URL, root: Path) -> None:
                 await conn.execute(
                     text("""INSERT INTO projects(repository_id,target_branch,models,role_policy)
                     VALUES (:project,'develop','{"developer":"local/code","qa":"local/qa"}',
-                    '{"files":["calculator.py"],"developer":["read","search","patch"],"qa":["read","diff"]}')"""),
+                    '{"files":["calculator.py"],"developer":["read","search","patch"],"qa":["read","diff","check"],"checks":["python.syntax"]}')"""),
                     {"project": project},
                 )
                 for sql in (
@@ -538,6 +538,37 @@ async def workspaces(url: URL, root: Path) -> None:
             await first.read("calculator.py")
         async with workspace.open(a, qa) as inspection:
             assert inspection.path == first.path
+            with pytest.raises(PermissionError):
+                await inspection.check("fixture.add")
+            with pytest.raises(ValueError, match="frozen"):
+                await inspection.check("python.syntax")
+            sha = files.git(inspection.path, "rev-parse", "HEAD").decode().strip()
+            async with db.begin() as conn:
+                await conn.execute(
+                    text("UPDATE attempts SET candidate_sha=:sha WHERE run_id=1"),
+                    {"sha": sha},
+                )
+            evidence = await inspection.check("python.syntax")
+            assert evidence.candidate_sha == sha and evidence.exit_code == 0
+            async with workspace.store.scope(a, qa, "check", workspace.root) as scope:
+                with pytest.raises(ValueError, match="another commit"):
+                    replace(evidence, candidate_sha="0" * 40).require_candidate(
+                        scope.candidate_sha
+                    )
+            with pytest.raises(ValueError, match="another commit"):
+                await workspace.store.record(
+                    a, qa, scope, replace(evidence, candidate_sha="0" * 40)
+                )
+            async with db.connect() as conn:
+                assert (
+                    await conn.scalar(
+                        text(
+                            "SELECT count(*) FROM checks WHERE outcome='passed' AND check_id='python.syntax' AND candidate_sha=:sha"
+                        ),
+                        {"sha": sha},
+                    )
+                    == 1
+                )
             with pytest.raises(PermissionError):
                 await inspection.patch("calculator.py", updated.sha256, "not allowed")
             with pytest.raises(PermissionError):

@@ -210,3 +210,21 @@ The first open reserves a path and unique feature branch in PostgreSQL, then clo
 The tools exclude hidden paths, links, Git metadata, workflow paths and common credential names and content. They operate on explicitly approved files. Review selections for secrets that pattern matching cannot identify. If the run pauses, inspect the stored checkout and reconcile any manual changes before resuming. No checkout cleanup runs on failure.
 
 After setup run `cd backend && uv run --locked pytest tests/test_workspace.py tests/test_postgres.py::test_workspaces -q` for focused verification.
+
+## Trusted Docker checks (P1-11)
+
+Apply migration 0005 with `make db-migrate`. The controller freezes a full Git commit in `attempts.candidate_sha` before verification. In an open ticket checkout the agent-facing call is `await tools.check("python.syntax")`. The agent supplies only the check ID. Commands and image digests come from the controller's registry in `backend/src/task_manager/adapters/runner/registry.py`.
+
+| ID | Behavior |
+| --- | --- |
+| `fixture.add` | Run the controller's fixed addition test against the committed calculator module. |
+| `python.syntax` | Compile the selected Python sources in memory. |
+| `python.unittest` | Run standard-library test discovery. Finding zero tests fails. |
+
+Before the first invocation, include the approved IDs in the project's `role_policy.checks` list, for example `["python.syntax","python.unittest"]`. Grant the role read and check permissions. The snapshot contains only selected, still-allowed regular UTF-8 blobs from the frozen commit, up to 64 files of 32 KiB each. Select all required modules and tests. The pinned Python image has no project dependency installation step. Hidden paths, detected credentials and links are rejected. Keep the host Docker daemon local and pre-pull the image with `make quality`.
+
+Checks use the same disposable non-root sandbox as the fixture. The time budget includes Git extraction. The runner retains at most 8192 combined output bytes. Registry evidence stores the SHA-256 digest of that bounded output, not raw logs. The database rechecks the active lease, scope, current permissions and candidate before inserting evidence. QA receives the check ID, image digest, outcome, candidate, exit code and output digest. Older rows lack registry provenance.
+
+A nonzero test result is a failure. Timeout uses code 124 with the timeout flag. Docker launch errors (125–127), lost infrastructure and unavailable images are infrastructure outcomes. Investigate those before retrying. Treat test code as untrusted. Container isolation does not guarantee that a repository's own tests are meaningful.
+
+After setup run `cd backend && uv run --locked pytest tests/test_registry.py tests/test_postgres.py::test_workspaces tests/test_runner.py -q`.
