@@ -321,3 +321,17 @@ Use `--repository-id` and `--project-id` to compare against saved identities. Th
 The command issues REST reads and a fixed GraphQL query. It reports repository and ref IDs, head SHA, Project and field IDs, option mappings and detected gaps. Exit 1 indicates a lookup or access failure. Exit 2 with JSON means the target resolved with gaps. Exit 0 means no gap was detected by these reads. Read access cannot establish every write grant or effective ruleset. Recheck permissions and branch policy before any later write. No repository or Project settings are saved.
 
 Run the synthetic suite without credentials using `cd backend && uv run --locked pytest -q tests/test_github.py`.
+
+### Publish an approved revision (P1-17)
+
+This explicit worker command **writes to GitHub**. Use a dedicated test repository and Project for integration testing. Run `make db-migrate`, verify the target with the P1-16 preflight and supply the corresponding credential only to the trusted process. Publication needs Issue and Project write access. For an organization installation add `--organization`. The current worker uses the default Status field and Todo, In Progress and Done options.
+
+```bash
+backend/.venv/bin/python -m task_manager.worker.publish LOCAL_PROJECT_ID REVISION OWNER REPOSITORY PROJECT_NUMBER
+```
+
+The worker checks the latest whole-plan approval and registered repository and board IDs. It publishes tickets in plan order, using stable ticket IDs for dependency references. It preserves existing Issue bodies and board positions. A Done card cannot approve a revision, confirm a merge or release a dependency. The recorded board status is a snapshot at publication.
+
+Repeat the same command after interruption. The worker reconciles Issue markers, saved node IDs and linked Project items before creating anything. A prepared operation can still dispatch. A pending operation with no visible result requires owner investigation and stays paused. A completed publication returns without writing again. Reusing a ticket ID across revisions preserves its Issue, so review changed requirements against the existing Issue manually.
+
+Run the offline lost-response test with `cd backend && uv run --locked pytest -q tests/test_postgres.py::test_publish`. It uses a disposable PostgreSQL container and a synthetic GitHub transport.
