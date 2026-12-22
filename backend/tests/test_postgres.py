@@ -3,6 +3,7 @@ import json
 import multiprocessing
 import secrets
 import signal
+import socket
 import subprocess
 import time
 from collections.abc import Iterator
@@ -11,6 +12,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+import uvicorn
 from alembic import command
 from alembic.config import Config
 from pydantic_ai.models.test import TestModel as Script
@@ -761,6 +763,12 @@ async def planning_scenario(
     else:
         revision, version, key = 2, 5, "race-approve"
     assert approval.json()["status"] == "approved"
+    job = approval.json()["job_id"]
+    assert (await client.get(path + "/jobs/" + job)).json()["state"] == "queued"
+    async with db.connect() as conn:
+        assert list(
+            await conn.scalars(text("SELECT role FROM provider_usage ORDER BY id"))
+        ) == ["manager", "architect"]
     current = path + f"/plans/{revision}"
     assert (await post(current + "/approve", key, version)).json() == approval.json()
     tickets[0]["description"] = "Changed"
@@ -938,3 +946,146 @@ async def workflow_scenario(url: URL) -> None:
         assert await store.get(blocked.id) == blocked
     finally:
         await db.dispose()
+
+
+@pytest.mark.docker
+def test_event_replay(disposable_url: URL) -> None:
+    asyncio.run(stream_scenario(disposable_url))
+
+
+async def stream_scenario(url: URL) -> None:
+    db = engine(url)
+    owner = secrets.token_urlsafe()
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        origin = f"http://127.0.0.1:{port}"
+        server = uvicorn.Server(
+            uvicorn.Config(
+                create_app(db, owner, port),
+                log_level="error",
+                access_log=False,
+                lifespan="off",
+            )
+        )
+        server_task = asyncio.create_task(server.serve(sockets=[sock]))
+        try:
+            async with asyncio.timeout(15):
+                while not server.started:
+                    await asyncio.sleep(0.01)
+                async with db.begin() as c:
+                    await c.run_sync(migrate, "head")
+                    await c.execute(
+                        text("""
+                    INSERT INTO projects(repository_id,target_branch) VALUES (10,'develop'),(11,'other');
+                    INSERT INTO plan_revisions(project_id,revision,status) VALUES (1,1,'approved');
+                    INSERT INTO approvals(project_id,revision,approved) VALUES(1,1,true);
+                    INSERT INTO tickets(project_id,revision,ticket_id,position,description,acceptance_criteria)
+                        VALUES (1,1,'A',1,'private-marker','[]');
+                    INSERT INTO ticket_runs(project_id,revision,ticket_id,state) VALUES(1,1,'A','developing');
+                    INSERT INTO jobs(run_id,kind) VALUES(1,'proof')
+                    """)
+                    )
+                async with httpx.AsyncClient(
+                    base_url=origin + "/api/v1/", trust_env=False
+                ) as client:
+                    await replay_scenario(db, client, origin, owner)
+        finally:
+            server.should_exit = True
+            await server_task
+            await db.dispose()
+
+
+async def replay_scenario(
+    db: AsyncEngine, client: httpx.AsyncClient, origin: str, owner: str
+) -> None:
+    path = "projects/1/events"
+    assert (await client.get(path)).status_code == 401
+    headers = {"Origin": origin, "Authorization": "Bearer " + owner}
+    assert (await client.post("session", headers=headers)).status_code == 200
+    assert (
+        await client.get(path, headers={"Origin": "http://evil.test"})
+    ).status_code == 403
+    assert (await client.get(path, headers={"Last-Event-ID": "-1"})).status_code == 422
+    assert (await client.get("projects/3/events")).status_code == 404
+    assert (await client.get("projects/2/jobs/worker-1")).status_code == 404
+    ids: list[int] = []
+    data: list[str] = []
+
+    async def consume(count: int) -> None:
+        async with client.stream(
+            "GET", path, headers={"Last-Event-ID": str(ids[-1] if ids else 0)}
+        ) as response:
+            assert response.headers["content-type"].startswith("text/event-stream")
+            async for line in response.aiter_lines():
+                assert owner not in line and "private-marker" not in line
+                if line.startswith("id: "):
+                    ids.append(int(line[4:]))
+                if line.startswith("data: "):
+                    data.append(line[6:])
+                    if len(data) == count:
+                        return
+            pytest.fail("stream ended early")
+
+    queue = PostgresQueue(db, 30)
+    claim = await queue.claim()
+    assert claim
+    await consume(3)
+    assert json.loads(data[-1])["state"] == "running"
+    operation = await queue.dispatch(claim)
+    assert operation and await queue.finish(claim, operation)
+    async with db.begin() as c:
+        await c.execute(
+            text("""
+        INSERT INTO provider_usage(project_id,role,model,elapsed_ms) VALUES(2,'manager','private-marker',88);
+        INSERT INTO provider_usage(project_id,revision,run_id,role,model,request_id,input_tokens,output_tokens,cost_usd,elapsed_ms,retries)
+            VALUES(1,1,1,'qa','private-marker','private-marker',111,22,0.001,53,2);
+        UPDATE ticket_runs SET state='blocked',reason='correction_exhausted' WHERE id=1;
+        INSERT INTO events(project_id,kind,payload) VALUES(1,'job','{"reason":"private-marker","output":"private-marker"}')
+        """)
+        )
+    await consume(7)
+    async with db.connect() as c:
+        assert ids == list(
+            await c.scalars(
+                text("SELECT sequence FROM events WHERE project_id=1 ORDER BY sequence")
+            )
+        )
+    assert json.loads(data[3])["state"] == "done"
+    assert json.loads(data[4]) == {
+        "role": "qa",
+        "revision": 1,
+        "run_id": 1,
+        "input_tokens": 111,
+        "output_tokens": 22,
+        "cost_usd": "0.001",
+        "elapsed_ms": 53,
+        "retries": 2,
+    }
+    assert json.loads(data[5])["reason"] == "correction_exhausted"
+    jobs = await client.get("projects/1/jobs")
+    assert "private-marker" not in jobs.text
+    assert {j["job_id"]: j["state"] for j in jobs.json()} == {
+        "run-1": "blocked",
+        "worker-1": "done",
+    }
+    async with client.stream(
+        "GET", path, headers={"Last-Event-ID": str(ids[-1])}
+    ) as live:
+        lines = live.aiter_lines()
+        assert await anext(lines) == ": keep-alive"
+        async with db.begin() as c:
+            await c.execute(
+                text("""INSERT INTO provider_usage(project_id,role,model,elapsed_ms)
+                VALUES(1,'developer','private-marker',9)""")
+            )
+        async for line in lines:
+            if line.startswith("data: "):
+                assert json.loads(line[6:])["cost_usd"] is None
+                break
+        else:
+            pytest.fail("live event missing")
+        assert (await client.post("session", headers=headers)).status_code == 200
+        async with db.begin() as c:
+            await c.execute(text("UPDATE ticket_runs SET state='paused' WHERE id=1"))
+        assert not any([line.startswith("data: ") async for line in lines])
