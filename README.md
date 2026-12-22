@@ -196,3 +196,17 @@ Only approved text from `tickets.selected_files` and `tickets.decisions` belongs
 Only Manager receives recent turns from its project thread. Other roles start fresh. Developer and QA receive prior findings for that run. QA also receives current-attempt checks. The combined instruction and payload limit is 16 KiB, with up to 1024 bytes per selected file and 512 bytes per finding, test excerpt or prior turn. Oversized contexts fail closed. Sensitive filenames are excluded and common credential patterns rejected. Pattern checks cannot identify every possible secret, so review inputs before approval.
 
 Invocation records store requested and reported models separately, versions, scope, permitted tools and a payload digest. A missing reported model means no completed response was recorded. To verify offline after setup, run `cd backend && uv run --locked pytest -q tests/test_context.py tests/test_postgres.py::test_project_context`.
+
+## Ticket workspaces (P1-10)
+
+Apply revision 0004 with `make db-migrate`. In the controller, construct `Checkout(WorkspaceStore(db), workspace_root, repositories)` with a private absolute root outside the controller and source repositories. The trusted repository map associates numeric repository IDs with local Git sources. The scheduler supplies a live worker claim and current role invocation ID. Use `async with checkout.open(claim, invocation) as tools` to hold the exclusive run lock. Open `tools.path` in VS Code with Restricted Mode enabled.
+
+The first open reserves a path and unique feature branch in PostgreSQL, then clones the committed source at the full `ticket_runs.base_sha`. Local uncommitted changes stay in the owner's checkout. Git runs with isolated configuration and disabled hooks. Reopening retains the same branch and working files. The approved ticket selection, current project policy, role permissions, invocation, worker generation and lease constrain access.
+
+- `await tools.list_files()` lists readable selected names using read permission. `await tools.search(query)` returns matching paths for a literal query of 1–128 characters. Both scan at most 64 files.
+- `await tools.read(name)` returns UTF-8 text and its SHA-256 digest. `await tools.diff(name)` compares a selected file with the configured base. Files and diff output are limited to 32 KiB and diff inputs to 2048 lines each.
+- `await tools.patch(name, expected, replacement)` replaces an existing regular file using its expected digest. It rechecks content and file identity immediately before atomic replacement. A conflicting save pauses the run and retains the checkout. Avoid simultaneous editing during writes because external editors do not participate in the controller lock.
+
+The tools exclude hidden paths, links, Git metadata, workflow paths and common credential names and content. They operate on explicitly approved files. Review selections for secrets that pattern matching cannot identify. If the run pauses, inspect the stored checkout and reconcile any manual changes before resuming. No checkout cleanup runs on failure.
+
+After setup run `cd backend && uv run --locked pytest tests/test_workspace.py tests/test_postgres.py::test_workspaces -q` for focused verification.

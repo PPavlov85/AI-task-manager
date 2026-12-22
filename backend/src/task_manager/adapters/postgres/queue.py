@@ -89,16 +89,20 @@ class PostgresQueue:
         return True
 
     async def pause(self, claim: Claim, reason: str) -> bool:
-        async with self.db.begin() as conn:
-            run = await conn.scalar(
-                text(f"""UPDATE jobs SET state='paused',pause_reason=:reason,
-                lease_owner=NULL,lease_until=NULL WHERE {OWNED} RETURNING run_id"""),
-                {**vars(claim), "reason": reason},
-            )
-            if not run:
-                return False
-            await conn.execute(
-                text("UPDATE ticket_runs SET state='paused' WHERE id=:run"),
-                {"run": run},
-            )
-        return True
+        return await pause_claim(self.db, claim, reason)
+
+
+async def pause_claim(db: AsyncEngine, claim: Claim, reason: str) -> bool:
+    async with db.begin() as conn:
+        run = await conn.scalar(
+            text(f"""UPDATE jobs SET state='paused',pause_reason=:reason,
+            lease_owner=NULL,lease_until=NULL WHERE {OWNED} RETURNING run_id"""),
+            {**vars(claim), "reason": reason},
+        )
+        if not run:
+            return False
+        await conn.execute(
+            text("UPDATE ticket_runs SET state='paused' WHERE id=:run"),
+            {"run": run},
+        )
+    return True

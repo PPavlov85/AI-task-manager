@@ -21,9 +21,13 @@ from task_manager.adapters.agents.context import RoleGateway
 from task_manager.adapters.postgres import engine
 from task_manager.adapters.postgres.context import ContextStore
 from task_manager.adapters.postgres.queue import PostgresQueue
+from task_manager.adapters.postgres.workspace import WorkspaceStore
+from task_manager.adapters.workspace import files
+from task_manager.adapters.workspace.checkout import Checkout
 from task_manager.adapters.workspace.worker import LocalTool
-from task_manager.application.context import Request, invoke
+from task_manager.application.context import Request, digest, invoke
 from task_manager.application.worker import leased
+from task_manager.cli import create_fixture
 
 IMAGE = (
     "postgres@sha256:b60e90042aa6b8dbecd58e224b3e36114dbf8ad754465264c2476ad58a86e45c"
@@ -465,5 +469,96 @@ async def isolation(url: URL) -> None:
             )
         with pytest.raises(PermissionError):
             await store.prepare(Request(1, 1, 1, "manager"), remote=False)
+    finally:
+        await db.dispose()
+
+
+@pytest.mark.docker
+def test_workspaces(disposable_url: URL, tmp_path: Path) -> None:
+    asyncio.run(workspaces(disposable_url, tmp_path))
+
+
+async def workspaces(url: URL, root: Path) -> None:
+    db = engine(url)
+    try:
+        sources = {i: create_fixture(root / f"source-{i}") for i in (1, 2)}
+        async with db.begin() as conn:
+            await conn.run_sync(migrate, "head")
+            for project, source in sources.items():
+                (source / "calculator.py").write_text(f"value = {project}\n")
+                files.git(source, "commit", "-am", "seed")
+                base = files.git(source, "rev-parse", "HEAD").decode().strip()
+                await conn.execute(
+                    text("""INSERT INTO projects(repository_id,target_branch,models,role_policy)
+                    VALUES (:project,'develop','{"developer":"local/code","qa":"local/qa"}',
+                    '{"files":["calculator.py"],"developer":["read","search","patch"],"qa":["read","diff"]}')"""),
+                    {"project": project},
+                )
+                for sql in (
+                    "INSERT INTO plan_revisions(project_id,revision) VALUES (:project,1)",
+                    """INSERT INTO tickets(project_id,revision,ticket_id,position,description,acceptance_criteria,selected_files)
+                        VALUES (:project,1,'A',1,'fix','["ok"]','{"calculator.py":"expected"}')""",
+                    "INSERT INTO approvals(project_id,revision,approved) VALUES (:project,1,true)",
+                    "INSERT INTO ticket_runs(project_id,revision,ticket_id,state,base_sha) VALUES (:project,1,'A','ready',:base)",
+                    "INSERT INTO attempts(run_id,attempt) VALUES (:project,1)",
+                    "INSERT INTO jobs(run_id,kind) VALUES (:project,'proof')",
+                ):
+                    await conn.execute(text(sql), {"project": project, "base": base})
+        store = ContextStore(db)
+        queue = PostgresQueue(db, 30)
+        workspace = Checkout(WorkspaceStore(db), root / "clones", sources)
+        a, b = await queue.claim(), await queue.claim()
+        assert a and b
+        dev, _ = await store.prepare(Request(1, 1, 1, "developer"), remote=False)
+        qa, _ = await store.prepare(Request(1, 1, 1, "qa"), remote=False)
+        other, _ = await store.prepare(Request(2, 2, 1, "developer"), remote=False)
+        with pytest.raises(PermissionError):
+            async with workspace.open(b, dev):
+                pytest.fail("cross-project invocation")
+        async with workspace.open(a, dev) as first, workspace.open(b, other) as second:
+            assert first.path != second.path
+            with pytest.raises(BlockingIOError):
+                async with workspace.open(a, dev):
+                    pytest.fail("lock not held")
+            assert await first.list_files() == ["calculator.py"]
+            assert await first.search("value = 1") == ["calculator.py"]
+            assert await second.search("value = 1") == []
+            old = await first.read("calculator.py")
+            updated = await first.patch("calculator.py", old.sha256, "value = 3\n")
+            assert (await second.read("calculator.py")).text == "value = 2\n"
+            assert (sources[1] / "calculator.py").read_text() == "value = 1\n"
+            async with db.begin() as conn:
+                await conn.execute(
+                    text("UPDATE jobs SET generation=generation+1 WHERE id=2")
+                )
+            with pytest.raises(PermissionError):
+                await second.patch("calculator.py", digest("value = 2\n"), "stale")
+            assert (second.path / "calculator.py").read_text() == "value = 2\n"
+        with pytest.raises(PermissionError):
+            await first.read("calculator.py")
+        async with workspace.open(a, qa) as inspection:
+            assert inspection.path == first.path
+            with pytest.raises(PermissionError):
+                await inspection.patch("calculator.py", updated.sha256, "not allowed")
+            with pytest.raises(PermissionError):
+                await inspection.read(".git/config")
+            assert "+value = 3" in await inspection.diff("calculator.py")
+        async with workspace.open(a, dev) as editor:
+            manual = editor.path / "calculator.py"
+            manual.write_text("# saved in editor")
+            with pytest.raises(files.Conflict):
+                await editor.patch("calculator.py", updated.sha256, "overwrite")
+        assert manual.read_text() == "# saved in editor"
+        async with db.connect() as conn:
+            assert (
+                await conn.scalar(text("SELECT state FROM ticket_runs WHERE id=1"))
+                == "paused"
+            )
+            assert (
+                await conn.scalar(
+                    text("SELECT count(DISTINCT feature_branch) FROM ticket_runs")
+                )
+                == 2
+            )
     finally:
         await db.dispose()
