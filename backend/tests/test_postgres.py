@@ -16,18 +16,21 @@ import pytest
 import uvicorn
 from alembic import command
 from alembic.config import Config
+from pydantic import SecretStr
 from pydantic_ai.models.test import TestModel as Script
 from sqlalchemy import URL, Connection, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from task_manager.adapters.agents.context import RoleGateway
-from task_manager.adapters.github import Report
+from task_manager.adapters.github import Report, Target
 from task_manager.adapters.github.publication import Publication
+from task_manager.adapters.github.pulls import Drift, GitHubPulls, Review, validate_tree
 from task_manager.adapters.postgres import engine
 from task_manager.adapters.postgres.context import ContextStore
 from task_manager.adapters.postgres.execution import Execution
 from task_manager.adapters.postgres.publication import publish
+from task_manager.adapters.postgres.pulls import submit
 from task_manager.adapters.postgres.queue import PostgresQueue
 from task_manager.adapters.postgres.workspace import WorkspaceStore
 from task_manager.adapters.runner.registry import PROFILES
@@ -1274,5 +1277,212 @@ async def publication_scenario(url: URL) -> None:
                 await c.execute(text("UPDATE plan_revisions SET status='superseded'"))
             assert not await publish(db, 1, 1, api)
             assert await work.claim(1, "a" * 40) is None
+    finally:
+        await db.dispose()
+
+
+def commit_file(path: Path, name: str, content: str) -> str:
+    (path / name).parent.mkdir(parents=True, exist_ok=True)
+    (path / name).write_text(content)
+    files.git(path, "add", "--", name)
+    files.git(
+        path,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-m",
+        "fixture",
+    )
+    return files.git(path, "rev-parse", "HEAD").decode().strip()
+
+
+def test_forbidden_diff(tmp_path: Path) -> None:
+    files.git(tmp_path, "init", "--template=")
+    base = commit_file(tmp_path, "a.py", "a=1")
+    name = ".github/workflows/test.yml"
+    head = commit_file(tmp_path, name, "forbidden")
+    with pytest.raises(Drift):
+        validate_tree(
+            tmp_path,
+            Review(1, "main", base, "feature/a", head, 1, ""),
+            frozenset({name}),
+        )
+
+
+@pytest.mark.docker
+def test_pull_submission(
+    disposable_url: URL, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asyncio.run(pull_scenario(disposable_url, tmp_path, monkeypatch))
+
+
+async def pull_scenario(url: URL, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db = engine(url)
+    store = Execution(db)
+    path = root / ("1" * 32)
+    path.mkdir()
+    branch = f"feature/run-1-{path.name}"
+    files.git(path, "init", "--template=")
+    files.git(path, "symbolic-ref", "HEAD", "refs/heads/" + branch)
+    base = commit_file(path, "a.py", "a=1")
+    head = commit_file(path, "a.py", "a=2")
+    remote = root / "bare"
+    remote.mkdir()
+    files.git(remote, "init", "--bare", "--template=")
+    original = subprocess.run
+    pushes = 0
+
+    def git_double(
+        args: list[str], **kwargs: Any
+    ) -> subprocess.CompletedProcess[bytes]:
+        nonlocal pushes
+        if "push" in args and str(remote) not in args:
+            pushes += 1
+            assert args[-2:] == [
+                "https://github.com/octo/test.git",
+                f"{head}:refs/heads/{branch}",
+            ]
+            assert not any("force" in arg for arg in args)
+            assert kwargs["cwd"] != path
+            assert "synthetic-marker" not in str(args)
+            probe = original(
+                ["git", "config", "--get-urlmatch", "http.extraHeader", args[-2]],
+                env=kwargs["env"],
+                cwd=kwargs["cwd"],
+                capture_output=True,
+                check=True,
+            )
+            assert probe.stdout.startswith(b"Authorization: Basic ")
+            files.git(kwargs["cwd"], "push", str(remote), args[-1])
+            raise subprocess.TimeoutExpired(args, 60)
+        return original(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", git_double)
+    pulls: list[dict[str, Any]] = []
+    target = base
+
+    async def github(request: httpx.Request) -> httpx.Response:
+        msg = json.loads(request.content)
+        if msg["query"].startswith("mutation"):
+            payload = msg["variables"]["input"]
+            assert "Closes #23" in payload["body"] and "QA accepted" in payload["body"]
+            assert "python.syntax passed" in payload["body"] and head in payload["body"]
+            async with db.connect() as c:
+                assert (
+                    await c.scalar(
+                        text(
+                            "SELECT state FROM external_operations WHERE operation_id=:id"
+                        ),
+                        {"id": payload["clientMutationId"]},
+                    )
+                    == "pending"
+                )
+            pulls.append(
+                {
+                    "id": "PR_1",
+                    "number": 7,
+                    "state": "OPEN",
+                    "body": payload["body"],
+                    "baseRefName": "develop",
+                    "headRefName": branch,
+                    "baseRefOid": base,
+                    "headRefOid": head,
+                    "headRepository": {"id": "R_test"},
+                }
+            )
+            raise httpx.ReadTimeout("Lost PR response")
+        tip = (
+            files.git(remote, "branch", "--list", branch, "--format=%(objectname)")
+            .decode()
+            .strip()
+        )
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "node": {
+                        "id": "R_test",
+                        "nameWithOwner": "octo/test",
+                        "base": {"target": {"oid": target}},
+                        "head": {"target": {"oid": tip}} if tip else None,
+                        "pullRequests": {"nodes": pulls},
+                    }
+                }
+            },
+        )
+
+    try:
+        async with db.begin() as c:
+            await c.run_sync(migrate, "head")
+            await c.execute(
+                text("""
+                INSERT INTO projects(repository_id,target_branch,role_policy)
+                    VALUES(17,'develop','{"checks":["python.syntax"],"files":["a.py"]}');
+                INSERT INTO plan_revisions(project_id,revision,status) VALUES(1,1,'approved');
+                INSERT INTO tickets(project_id,revision,ticket_id,position,description,acceptance_criteria,issue_id,issue_number,board_item_id)
+                    VALUES(1,1,'A',1,'add','["sum"]',101,23,'card');
+                INSERT INTO approvals(project_id,revision,approved) VALUES(1,1,true);
+                INSERT INTO publication_jobs(project_id,revision,state) VALUES(1,1,'done')
+            """)
+            )
+        run = require(await store.claim(1, base), "developing")
+        async with db.begin() as c:
+            await c.execute(
+                text("""UPDATE ticket_runs SET checkout_path=:path,feature_branch=:branch,
+                context_snapshot='{"files":{"a.py":"a=1"}}' WHERE id=1"""),
+                {"path": str(path), "branch": branch},
+            )
+        verifying = require(await store.freeze(run, head), "verifying")
+        await evidence(db, verifying)
+        require(await store.verify(verifying, head, "accept"), "pr_pending")
+        report = Report(
+            17, "R_test", "branch", base, "board", "status", {}, "personal", ()
+        )
+        async with httpx.AsyncClient(
+            base_url="https://api.github.com",
+            headers={"Authorization": "Bearer synthetic-marker"},
+            transport=httpx.MockTransport(github),
+        ) as client:
+            api = GitHubPulls(
+                client,
+                Target("octo", "test", "develop", 1),
+                report,
+                SecretStr("synthetic-marker"),
+            )
+            target = "b" * 40
+            assert await submit(db, 1, root, api) is None and pushes == 0
+            paused = require(await store.get(1), "paused")
+            target = base
+            require(await store.owner_resume(paused), "pr_pending")
+            assert await submit(db, 1, root, api) == 7
+            await db.dispose()
+            assert await submit(db, 1, root, api) == 7
+            assert len(pulls) == pushes == 1
+            async with db.connect() as c:
+                assert (
+                    await c.scalar(
+                        text(
+                            "SELECT count(*) FROM external_operations WHERE state='confirmed'"
+                        )
+                    )
+                    == 2
+                )
+            pulls[0]["state"] = "CLOSED"
+            assert await submit(db, 1, root, api) is None
+            paused = require(await store.get(1), "paused")
+            assert paused.pr == 7
+            require(await store.owner_resume(paused), "awaiting_merge")
+            pulls[0]["state"] = "OPEN"
+            files.git(path, "branch", "-m", "feature/not-owned")
+            assert await submit(db, 1, root, api) is None
+            paused = require(await store.get(1), "paused")
+            files.git(path, "branch", "-m", branch)
+            require(await store.owner_resume(paused), "awaiting_merge")
+            await evidence(db, verifying, "failed")
+            assert await submit(db, 1, root, api) is None
+            require(await store.get(1), "paused")
+            assert len(pulls) == pushes == 1
     finally:
         await db.dispose()
