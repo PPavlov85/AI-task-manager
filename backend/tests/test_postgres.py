@@ -149,7 +149,9 @@ async def exercise(db: AsyncEngine) -> None:
             "INSERT INTO projects(repository_id,target_branch) VALUES (10,'develop')",
         )
         await conn.execute(
-            text("INSERT INTO plan_revisions(project_id,revision) VALUES (1,1),(2,1)")
+            text(
+                "INSERT INTO plan_revisions(project_id,revision,status) VALUES (1,1,'approved'),(2,1,'approved')"
+            )
         )
         await conn.execute(
             text("""INSERT INTO tickets(project_id,revision,ticket_id,position,description,acceptance_criteria)
@@ -165,6 +167,12 @@ async def exercise(db: AsyncEngine) -> None:
         await duplicate(
             conn,
             "INSERT INTO external_operations VALUES ('other',1,'publish','pending',NULL)",
+        )
+
+        await conn.execute(
+            text(
+                "INSERT INTO approvals(project_id,revision,approved) VALUES (1,1,true),(2,1,true)"
+            )
         )
 
     barrier = asyncio.Barrier(3)
@@ -191,7 +199,6 @@ async def exercise(db: AsyncEngine) -> None:
     assert other is not None
     async with db.begin() as conn:
         for query in (
-            "INSERT INTO approvals(project_id,revision,approved) VALUES (1,1,true)",
             "INSERT INTO jobs(run_id) VALUES (:run)",
             "INSERT INTO attempts(run_id,attempt,candidate_sha) VALUES (:run,1,'abc')",
             "INSERT INTO checks(attempt_id,candidate_sha,exit_code,output) VALUES (1,'abc',0,'passed')",
@@ -250,7 +257,8 @@ async def recovery(url: URL, root: Path) -> None:
             await conn.execute(
                 text("""
                 INSERT INTO projects(repository_id,target_branch) VALUES (10,'develop');
-                INSERT INTO plan_revisions(project_id,revision) VALUES (1,1);
+                INSERT INTO plan_revisions(project_id,revision,status) VALUES (1,1,'approved');
+                INSERT INTO approvals(project_id,revision,approved) VALUES (1,1,true);
                 INSERT INTO tickets(project_id,revision,ticket_id,position,description,acceptance_criteria)
                     VALUES (1,1,'A',1,'test','[]');
                 INSERT INTO ticket_runs(project_id,revision,ticket_id,state) VALUES (1,1,'A','ready');
@@ -358,7 +366,7 @@ async def isolation(url: URL) -> None:
                 )
                 await conn.execute(
                     text(
-                        "INSERT INTO plan_revisions(project_id,revision) VALUES (:project,1)"
+                        "INSERT INTO plan_revisions(project_id,revision,status) VALUES (:project,1,'approved')"
                     ),
                     {"project": project},
                 )
@@ -497,7 +505,7 @@ async def workspaces(url: URL, root: Path) -> None:
                     {"project": project},
                 )
                 for sql in (
-                    "INSERT INTO plan_revisions(project_id,revision) VALUES (:project,1)",
+                    "INSERT INTO plan_revisions(project_id,revision,status) VALUES (:project,1,'approved')",
                     """INSERT INTO tickets(project_id,revision,ticket_id,position,description,acceptance_criteria,selected_files)
                         VALUES (:project,1,'A',1,'fix','["ok"]','{"calculator.py":"expected"}')""",
                     "INSERT INTO approvals(project_id,revision,approved) VALUES (:project,1,true)",
@@ -682,5 +690,89 @@ async def api_scenario(url: URL) -> None:
             client.headers["Idempotency-Key"] = "register"
             assert (await client.post("projects", json=body)).json() == first.json()
             assert (await client.get("projects")).json() == [edited.json()]
+            await planning_scenario(client, db, path)
     finally:
         await db.dispose()
+
+
+async def planning_scenario(
+    client: httpx.AsyncClient, db: AsyncEngine, path: str
+) -> None:
+    async def post(url: str, key: str, v: int) -> httpx.Response:
+        return await client.post(
+            url, headers={"Idempotency-Key": key}, json={"expected_version": v}
+        )
+
+    messages = path + "/messages"
+    body = {"expected_version": 2, "message": "Add numbers\nDocument addition"}
+    client.headers["Idempotency-Key"] = "chat"
+    sent = await client.post(messages, json=body)
+    assert sent.status_code == 200
+    assert (await client.post(messages, json=body)).json() == sent.json()
+    thread = (await client.get(messages)).json()
+    assert thread["turns"] == [
+        {
+            "owner": body["message"],
+            "manager": {
+                "goal": body["message"],
+                "requirements": str(body["message"]).splitlines(),
+            },
+        }
+    ]
+    first = path + "/plans/1"
+    tickets = (await client.get(first)).json()["tickets"]
+    assert [t["description"] for t in tickets] == str(body["message"]).splitlines()
+    tickets[1]["dependencies"] = ["T1"]
+    tickets[0]["dependencies"] = ["T2"]
+    client.headers["Idempotency-Key"] = "edit-plan"
+    edit = {"expected_version": 3, "tickets": tickets}
+    assert (await client.put(first, json=edit)).status_code == 422
+    tickets[0]["dependencies"] = []
+    assert (await post(first + "/refuse", "refuse", 3)).status_code == 200
+    assert (await post(first + "/approve", "invalid", 4)).status_code == 409
+    async with db.begin() as conn:
+        assert await conn.scalar(text("SELECT count(*) FROM publication_jobs")) == 0
+        assert await conn.scalar(text("SELECT count(*) FROM ticket_runs")) == 0
+    with pytest.raises(IntegrityError):
+        async with db.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO ticket_runs(project_id,revision,ticket_id,state) VALUES(1,1,'T1','ready')"
+                )
+            )
+    edit["expected_version"] = 4
+    assert (await client.put(first, json=edit)).json()["revision"] == 2
+    second = path + "/plans/2"
+    assert (await client.get(second)).json()["tickets"] == tickets
+    assert (await post(first + "/approve", "old", 5)).status_code == 409
+    edit["expected_version"] = 5
+    client.headers["Idempotency-Key"] = "race-edit"
+    approval, change = await asyncio.gather(
+        post(second + "/approve", "race-approve", 5), client.put(second, json=edit)
+    )
+    assert sorted([approval.status_code, change.status_code]) == [200, 409]
+    if approval.status_code == 409:
+        assert (await post(second + "/approve", "stale", 6)).status_code == 409
+        revision, version, key = 3, 6, "fresh"
+        approval = await post(path + "/plans/3/approve", key, version)
+    else:
+        revision, version, key = 2, 5, "race-approve"
+    assert approval.json()["status"] == "approved"
+    current = path + f"/plans/{revision}"
+    assert (await post(current + "/approve", key, version)).json() == approval.json()
+    tickets[0]["description"] = "Changed"
+    client.headers["Idempotency-Key"] = "after"
+    edit["expected_version"] = version + 1
+    assert (await client.put(current, json=edit)).json()["status"] == "draft"
+    assert (await client.get(current)).json()["tickets"][0][
+        "description"
+    ] == "Add numbers"
+    assert (await post(current + "/approve", key, version)).json() == approval.json()
+    async with db.connect() as conn:
+        assert (
+            await conn.execute(text("SELECT revision,state FROM publication_jobs"))
+        ).tuples().all() == [(revision, "paused")]
+        assert (
+            await conn.scalar(text("SELECT count(*) FROM approvals WHERE approved"))
+            == 1
+        )

@@ -24,6 +24,8 @@ class PostgresQueue:
                 WITH candidate AS (
                     SELECT j.id,r.project_id FROM jobs j JOIN ticket_runs r ON r.id=j.run_id
                     WHERE r.released_at IS NULL AND lower(r.state) NOT IN ('paused','blocked','cancelled')
+                      AND EXISTS (SELECT FROM plan_revisions p WHERE p.project_id=r.project_id
+                          AND p.revision=r.revision AND p.status='approved')
                       AND ((j.state='running' AND j.lease_until<=clock_timestamp())
                         OR (j.state='queued' AND j.available_at<=clock_timestamp()
                             AND NOT EXISTS (SELECT 1 FROM jobs active
