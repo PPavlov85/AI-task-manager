@@ -335,3 +335,17 @@ The worker checks the latest whole-plan approval and registered repository and b
 Repeat the same command after interruption. The worker reconciles Issue markers, saved node IDs and linked Project items before creating anything. A prepared operation can still dispatch. A pending operation with no visible result requires owner investigation and stays paused. A completed publication returns without writing again. Reusing a ticket ID across revisions preserves its Issue, so review changed requirements against the existing Issue manually.
 
 Run the offline lost-response test with `cd backend && uv run --locked pytest -q tests/test_postgres.py::test_publish`. It uses a disposable PostgreSQL container and a synthetic GitHub transport.
+
+### Submit a reviewed candidate (P1-18)
+
+This explicit controller command pushes a Git commit and opens a GitHub pull request. Use only a configured test repository and Project with reviewed CI permissions. Supply the P1-16 user or installation credential to the trusted process. Add `--organization` for installations. The workspace root must be the same parent directory used by the checkout adapter.
+
+```bash
+backend/.venv/bin/python -m task_manager.worker.pull_request RUN_ID WORKSPACE_ROOT OWNER REPOSITORY PROJECT_NUMBER
+```
+
+Submission requires a published ticket, current passing runner evidence and an accepting QA review for the exact commit. The controller accepts a clean, owned feature branch with one candidate commit directly atop the recorded base. It checks paths and content again in an isolated bare repository before pushing the SHA without force. The PR links the Issue and includes check digests and QA verdict.
+
+Repeat the command to reconcile a pending submission or inspect an awaiting PR. The controller checks operation records, branch tips, PR identity and its operation marker. It retains the project slot on drift, unexpected closure or unresolved outcomes. Review paused runs before owner resumption. No merge is performed.
+
+Run `cd backend && uv run --locked pytest -q tests/test_postgres.py -k 'pull_submission or forbidden_diff'` for local verification with disposable Git repositories, PostgreSQL and HTTPX doubles.
