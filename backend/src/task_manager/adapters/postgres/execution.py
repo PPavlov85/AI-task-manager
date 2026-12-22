@@ -56,6 +56,8 @@ async def move(
 ) -> Run | None:
     await c.execute(
         text("""UPDATE ticket_runs SET state=:state,reason=:reason,
+        check_floor=CASE WHEN CAST(:reason AS text)='drift' THEN (SELECT coalesce(max(id),0) FROM checks)
+                         ELSE check_floor END,
         resume_state=CASE WHEN :state='paused' THEN state END,
         approved_sha=CASE WHEN :state IN ('blocked','developing','verifying') THEN NULL ELSE approved_sha END,
         released_at=CASE WHEN :state='merged' THEN now() END,
@@ -219,6 +221,13 @@ class Execution:
                 or pull.repository != r.repository
                 or pull.number <= 0
                 or (r.pr and pull.number != r.pr)
+            ):
+                return None
+            # Persisted GitHub PRs require the durable merge operation and ancestry check.
+            if await c.scalar(
+                text("""SELECT 1 FROM external_operations WHERE project_id=:p
+                AND operation_key=:key"""),
+                {"p": r.project, "key": f"pr:{r.id}:{r.head}"},
             ):
                 return None
             policy = (
