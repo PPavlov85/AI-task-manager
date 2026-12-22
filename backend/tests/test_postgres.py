@@ -9,6 +9,7 @@ import time
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -21,9 +22,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from task_manager.adapters.agents.context import RoleGateway
+from task_manager.adapters.github import Report
+from task_manager.adapters.github.publication import Publication
 from task_manager.adapters.postgres import engine
 from task_manager.adapters.postgres.context import ContextStore
 from task_manager.adapters.postgres.execution import Execution
+from task_manager.adapters.postgres.publication import publish
 from task_manager.adapters.postgres.queue import PostgresQueue
 from task_manager.adapters.postgres.workspace import WorkspaceStore
 from task_manager.adapters.runner.registry import PROFILES
@@ -1089,3 +1093,186 @@ async def replay_scenario(
         async with db.begin() as c:
             await c.execute(text("UPDATE ticket_runs SET state='paused' WHERE id=1"))
         assert not any([line.startswith("data: ") async for line in lines])
+
+
+@pytest.mark.docker
+def test_publish(disposable_url: URL) -> None:
+    asyncio.run(publication_scenario(disposable_url))
+
+
+async def publication_scenario(url: URL) -> None:
+    db = engine(url)
+    issues: list[dict[str, Any]] = []
+    items: list[dict[str, Any]] = []
+    operations: set[str] = set()
+    hidden = True
+    report = Report(
+        17,
+        "Repo",
+        "Branch",
+        "a" * 40,
+        "PVT_demo",
+        "Status",
+        {"Todo": "todo", "Done": "done"},
+        "personal",
+        (),
+    )
+
+    async def github(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        query, variables = body["query"], body["variables"]
+        if query.startswith("query"):
+            kind = "issues" if variables["id"] == "Repo" else "items"
+            rows = issues if kind == "issues" else items
+            first = variables["after"] is None
+            if not first:
+                assert variables["after"] == "next"
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "node": {
+                            kind: {
+                                "nodes": [] if first or hidden else rows,
+                                "pageInfo": {
+                                    "hasNextPage": first,
+                                    "endCursor": "next" if first else None,
+                                },
+                            }
+                        }
+                    }
+                },
+            )
+        payload = variables["input"]
+        op = payload["clientMutationId"]
+        async with db.connect() as c:
+            assert (
+                await c.scalar(
+                    text(
+                        "SELECT state FROM external_operations WHERE operation_id=:op"
+                    ),
+                    {"op": op},
+                )
+                == "pending"
+            )
+        assert op not in operations
+        operations.add(op)
+        if query.startswith("mutation Issue"):
+            assert payload["repositoryId"] == "Repo"
+            n = len(issues) + 1
+            issues.append(
+                {
+                    "id": f"I_{n}",
+                    "number": n,
+                    "fullDatabaseId": str(100 + n),
+                    "body": payload["body"],
+                }
+            )
+            if n == 1:
+                raise httpx.ReadTimeout("Lost issue response")
+            result = {"createIssue": {"clientMutationId": op, "issue": issues[-1]}}
+        else:
+            assert (
+                query.startswith("mutation Card") and payload["projectId"] == "PVT_demo"
+            )
+            items.append(
+                {
+                    "id": f"Card_{len(items) + 1}",
+                    "content": {"id": payload["contentId"]},
+                    "fieldValues": {
+                        "nodes": [{"field": {"id": "Status"}, "optionId": "done"}],
+                        "pageInfo": {"hasNextPage": False},
+                    },
+                }
+            )
+            if len(items) == 1:
+                raise httpx.ReadTimeout("Lost item response")
+            result = {
+                "addProjectV2ItemById": {"clientMutationId": op, "item": items[-1]}
+            }
+        return httpx.Response(200, json={"data": result})
+
+    try:
+        async with db.begin() as c:
+            await c.run_sync(migrate, "head")
+            await c.execute(
+                text("""
+                INSERT INTO projects(repository_id,target_branch,board_id,role_policy)
+                    VALUES(17,'develop','PVT_demo','{"checks":["python.syntax"]}');
+                INSERT INTO plan_revisions(project_id,revision,status) VALUES(1,1,'approved');
+                INSERT INTO tickets(project_id,revision,ticket_id,position,description,acceptance_criteria)
+                    VALUES(1,1,'B',2,'document','["examples"]'),(1,1,'A',1,'add','["sum"]');
+                INSERT INTO dependencies VALUES(1,1,'B','A');
+                INSERT INTO approvals(project_id,revision,approved) VALUES(1,1,true);
+                INSERT INTO publication_jobs(project_id,revision) VALUES(1,1)
+            """)
+            )
+        async with httpx.AsyncClient(
+            base_url="https://api.github.com",
+            headers={"Authorization": "Bearer synthetic-marker"},
+            transport=httpx.MockTransport(github),
+        ) as client:
+            api = Publication(client, report)
+            work = Execution(db)
+            assert not await publish(db, 1, 1, api)
+            assert len(issues) == 1 and not items
+            assert not await publish(db, 1, 1, api)
+            assert len(issues) == 1
+            hidden = False
+            issues[0]["body"] += "\nHuman edit"
+            assert not await publish(db, 1, 1, api)
+            assert len(items) == 1
+            assert await work.claim(1, "a" * 40) is None
+            async with db.connect() as c:
+                assert (
+                    await c.scalar(text("SELECT state FROM publication_jobs"))
+                    == "paused"
+                )
+            issues[0]["body"] = "Human replaced the body"
+            await db.dispose()
+            assert await publish(db, 1, 1, api)
+            assert await publish(db, 1, 1, api)
+            assert len(operations) == 4 and len(issues) == len(items) == 2
+            assert issues[0]["body"] == "Human replaced the body"
+            assert "ai-task-manager:ticket:" in issues[1]["body"]
+            assert (
+                "- [ ] examples" in issues[1]["body"]
+                and "Dependencies\n\nA" in issues[1]["body"]
+            )
+            async with db.begin() as c:
+                rows = (
+                    (
+                        await c.execute(
+                            text(
+                                "SELECT ticket_id,issue_id,board_item_id,board_status FROM tickets ORDER BY position"
+                            )
+                        )
+                    )
+                    .tuples()
+                    .all()
+                )
+                assert rows == [
+                    ("A", 101, "Card_1", "Done"),
+                    ("B", 102, "Card_2", "Done"),
+                ]
+                assert (
+                    await c.scalar(
+                        text(
+                            "SELECT count(*) FROM external_operations WHERE state='confirmed'"
+                        )
+                    )
+                    == 4
+                )
+                assert await c.scalar(text("SELECT count(*) FROM ticket_runs")) == 0
+            # Even a Done card still needs a confirmed merge before its dependent runs.
+            first = require(await work.claim(1, "a" * 40), "developing")
+            assert first.ticket == "A"
+            async with db.begin() as c:
+                await c.execute(
+                    text("UPDATE ticket_runs SET released_at=now(),state='cancelled'")
+                )
+                await c.execute(text("UPDATE plan_revisions SET status='superseded'"))
+            assert not await publish(db, 1, 1, api)
+            assert await work.claim(1, "a" * 40) is None
+    finally:
+        await db.dispose()
