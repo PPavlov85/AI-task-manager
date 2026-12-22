@@ -34,6 +34,7 @@ REASONS = frozenset(
         "cancelled",
         "uncertain",
         "worker_paused",
+        "budget",
         "owner",
     ]
 )

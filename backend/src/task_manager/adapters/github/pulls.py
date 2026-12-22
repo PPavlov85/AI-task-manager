@@ -105,37 +105,40 @@ def push(
         files.git(bare, "init", "--bare", "--template=")
         files.git(bare, "fetch", "--no-tags", "--", str(path), review.head)
         validate_tree(bare, review, allowed)
-        auth = base64.b64encode(
-            ("x-access-token:" + token.get_secret_value()).encode()
-        ).decode()
-        subprocess.run(
-            [
-                "git",
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "http.followRedirects=false",
-                "push",
-                "--",
-                url,
-                f"{review.head}:refs/heads/{review.branch}",
-            ],
-            cwd=bare,
-            env={
-                "PATH": os.defpath,
-                "GIT_CONFIG_NOSYSTEM": "1",
-                "GIT_CONFIG_GLOBAL": os.devnull,
-                "GIT_ALLOW_PROTOCOL": "https",
-                "GIT_TERMINAL_PROMPT": "0",
-                # Quoted Git config also works on Git 2.25. Only base64 enters this value.
-                "GIT_CONFIG_PARAMETERS": f"'http.https://github.com/.extraHeader=Authorization: Basic {auth}'",
-            },
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=60,
-            check=True,
+        transfer(
+            bare, token, "push", "--", url, f"{review.head}:refs/heads/{review.branch}"
         )
+
+
+def transfer(bare: Path, token: SecretStr, *args: str) -> None:
+    auth = base64.b64encode(
+        ("x-access-token:" + token.get_secret_value()).encode()
+    ).decode()
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "http.followRedirects=false",
+            *args,
+        ],
+        cwd=bare,
+        env={
+            "PATH": os.defpath,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_ALLOW_PROTOCOL": "https",
+            "GIT_TERMINAL_PROMPT": "0",
+            # Quoted Git config also works on Git 2.25. Only base64 enters this value.
+            "GIT_CONFIG_PARAMETERS": f"'http.https://github.com/.extraHeader=Authorization: Basic {auth}'",
+        },
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=60,
+        check=True,
+    )
 
 
 class GitHubPulls:

@@ -426,3 +426,77 @@ head or base invalidates evidence and requires fresh verification. Only a
 confirmed merge releases the slot.
 
 Verify with `make quality` and `cd frontend && npm run types && npm test && npm run build`.
+
+### Autonomous worker (P1-23)
+
+The default worker remains the local queue demonstration. Run `make db-migrate`
+and `cd backend && uv run --locked task-manager-worker --autorun --check`
+to check installation without starting execution. No project is enrolled by
+migration. With the worker stopped, register the repository, verify the target
+and set models and a positive spending threshold in project settings.
+Configure the approved file and model allowlists in PostgreSQL. Adapt this
+example to an explicitly authorized project and its exact model IDs.
+
+```sql
+BEGIN;
+UPDATE projects SET role_policy = '{
+  "files":["calculator.py"],
+  "checks":["python.syntax"],
+  "developer":["read","patch"],
+  "qa":["read","diff","check"],
+  "remote_models":["provider/approved-model"]
+}' WHERE id=1;
+INSERT INTO worker_limits(project_id,request_limit,tool_limit,seconds_limit)
+VALUES (1, 12, 64, 900);
+COMMIT;
+```
+
+With explicit permission for live inference and GitHub writes, supply a
+dedicated provider-capped OPENROUTER_API_KEY and the appropriate GitHub
+credential described above through the worker environment. Run
+`cd backend && uv run --locked task-manager-worker --autorun`.
+This mode can publish approved plans, send selected source off-host, create
+branches and PRs, and merge under the configured merge policy. The application
+checks reported project spend before dispatch. One call can cross the
+threshold. Use the provider-side key cap for a hard monetary ceiling.
+No fallback routes or automatic SDK retries are enabled.
+
+TASK_MANAGER_WORKER_CONCURRENCY defaults to two concurrent projects. Run one
+controller per host. The host lock spans the polling loop. Each turn handles one
+workflow step in least-recently-served order. Paused, blocked and pending manual
+approval runs keep their ticket slot and free host capacity. After a confirmed
+merge the next claim uses a fresh GitHub base. The Manager thread gets one
+completion message derived from confirmed merges per revision.
+
+Checkouts live under `~/.local/share/task-manager/checkouts`. Explicit ticket
+file selections narrow the project allowlist. Keep selections small enough
+for the 16 KiB role context. This first adapter replaces one existing selected
+text file per Developer attempt. Checks run on the frozen commit using the
+trusted registry. QA receives the actual diff and check evidence.
+
+#### Accounting and recovery
+
+Project counters persist across tickets, corrections and restarts. Requests
+are reserved before inference. Tools count selected reads, diffs, required
+checks, patches and PR or merge steps. Reservations are conservative if a
+step fails. Time counts active turns, including interruption until recovery.
+Inspect accounting with the worker stopped.
+
+```sql
+SELECT project_id,requests,tools,elapsed,stopped,pending FROM worker_limits;
+SELECT project_id,worker_invocation,request_id FROM provider_usage
+WHERE worker_invocation IS NOT NULL AND cost_usd IS NULL;
+```
+
+For an uncertain charge check provider records first. Use the pending or
+unpriced invocation ID and the verified USD amount with
+`cd backend && uv run --locked task-manager-worker --reconcile INVOCATION USD`.
+Use zero only for a verified zero charge. An unresolved amount keeps the
+project stopped. For a budget stop, review the project, authorize any increase,
+then update its limits and clear `stopped` only where `stopped='budget'`.
+Preserve accumulated counters. Inspect local and remote effects before
+resolving a paused run in Execution. Restart the worker afterward.
+
+Run `make quality` for the offline suite or, with the test images loaded,
+`cd backend && uv run --locked pytest -q tests/test_postgres.py tests/test_openrouter.py -k 'autorun or worker_inference'`.
+The scenario uses disposable PostgreSQL, local Git, Docker and scripted providers.

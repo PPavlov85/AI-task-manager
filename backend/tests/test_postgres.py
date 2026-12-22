@@ -1831,3 +1831,263 @@ async def merge_scenario(url: URL) -> None:
                 assert writes == [1, 2, 6, 7, 8, 11]
     finally:
         await db.dispose()
+
+
+@pytest.mark.docker
+def test_autorun(
+    disposable_url: URL, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asyncio.run(autorun_scenario(disposable_url, tmp_path, monkeypatch))
+
+
+async def autorun_scenario(url: URL, root: Path, patch: pytest.MonkeyPatch) -> None:
+    from decimal import Decimal
+
+    from task_manager.adapters.github.merge import Snapshot
+    from task_manager.adapters.github.pulls import Remote
+    from task_manager.adapters.postgres.limits import reconcile_charge, summary
+    from task_manager.application.context import Context, Usage
+    from task_manager.application.contracts import Contract
+    from task_manager.settings import Settings
+    from task_manager.worker import autorun, candidate
+    from task_manager.worker.roles import Assessment, Edit
+
+    db = engine(url)
+    settings = Settings(worker_poll_seconds=0.03, worker_concurrency=2)
+    repo = root / "source"
+    repo.mkdir()
+    files.git(repo, "init")
+    files.git(repo, "symbolic-ref", "HEAD", "refs/heads/develop")
+    (repo / "a.py").write_text("a=0\n")
+    files.git(repo, "add", "a.py")
+    files.git(
+        repo,
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=t@example.org",
+        "commit",
+        "-m",
+        "base",
+    )
+    base = files.git(repo, "rev-parse", "HEAD").decode().strip()
+    calls: list[tuple[str, str]] = []
+    merges: list[str] = []
+    remotes: dict[str, Remote] = {}
+    active = peak = 0
+
+    async def preflight(t: Target, k: SecretStr) -> Report:
+        nonlocal active, peak
+        active += 1
+        peak = max(active, peak)
+        await asyncio.sleep(0.04)
+        active -= 1
+        return Report(
+            int(t.repository),
+            "repo",
+            "ref",
+            merges[-1] if merges and t.repository == "2" else base,
+            "board",
+            "status",
+            {},
+            "personal",
+            (),
+        )
+
+    def clone(path: Path, url: str, token: SecretStr, r: Run, branch: str) -> None:
+        files.clone(repo, path, r.base, branch)
+
+    async def model(ctx: Context) -> tuple[Usage, Contract]:
+        data = json.loads(ctx.payload)
+        name = json.loads(data["ticket"])["description"]
+        calls.append((name, ctx.role))
+        if name == "3A":
+            raise asyncio.CancelledError
+        output: Contract
+        if ctx.role == "developer":
+            output = Edit(
+                path="a.py",
+                replacement="a="
+                + str(
+                    calls.count((name, ctx.role)) if name == "8A" else len(merges) + 1
+                )
+                + "\n",
+            )
+        else:
+            output = Assessment(
+                candidate=data["workspace"]["candidate"],
+                verdict="reject" if name in ("1A", "8A") else "accept",
+                findings="reviewed",
+            )
+        return Usage(
+            ctx.role,
+            "script",
+            1,
+            1,
+            None if name == "7A" else Decimal(".01" if name == "6A" else ".001"),
+            1,
+            0,
+            None,
+        ), output
+
+    class Pulls:
+        async def inspect(self, r: Review, op: str | None) -> Remote:
+            return remotes.get(r.branch, Remote(None))
+
+        async def push(self, path: Path, r: Review, allowed: frozenset[str]) -> None:
+            assert r.branch not in remotes
+            files.git(repo, "fetch", str(path), r.head)
+            remotes[r.branch] = Remote(r.head)
+
+        async def create(self, r: Review, op: str) -> None:
+            assert not remotes[r.branch].number
+            remotes[r.branch] = Remote(r.head, 7, "PR_7")
+
+    class Merge:
+        async def protected(self, r: Run) -> bool:
+            return True
+
+        async def inspect(self, r: Run, node: str, branch: str) -> Snapshot:
+            return (
+                Snapshot("merged", True, r.head)
+                if r.head in merges
+                else Snapshot("open", True)
+            )
+
+        async def request(self, r: Run) -> None:
+            assert r.head and r.head not in merges
+            files.git(repo, "merge", "--ff-only", r.head)
+            merges.append(r.head)
+
+    patch.setenv("TASK_MANAGER_GITHUB_USER_TOKEN", "fixture")
+    patch.setenv("OPENROUTER_API_KEY", "fixture")
+    patch.setattr(autorun, "preflight", preflight)
+    patch.setattr(autorun, "GitHubPulls", lambda *_: Pulls())
+    patch.setattr(autorun, "GitHubMerge", lambda *_: Merge())
+    patch.setattr(candidate, "checkout", clone)
+    patch.setattr(candidate, "generate", model)
+
+    async def until(sql: str) -> None:
+        stop = asyncio.Event()
+        task = asyncio.create_task(autorun.serve(db, root / "runs", settings, stop))
+        try:
+            for _ in range(400):
+                async with db.connect() as c:
+                    if await c.scalar(text(sql)):
+                        return
+                if task.done():
+                    await task
+                await asyncio.sleep(0.05)
+            async with db.connect() as c:
+                raise AssertionError(
+                    (
+                        calls,
+                        (
+                            await c.execute(
+                                text("SELECT project_id,state,reason FROM ticket_runs")
+                            )
+                        ).all(),
+                    )
+                )
+        finally:
+            stop.set()
+            await task
+
+    try:
+        async with db.begin() as c:
+            await c.run_sync(migrate, "head")
+            await c.execute(
+                text("""
+              INSERT INTO projects(repository_id,target_branch,board_id,models,role_policy,merge_mode,github,spending_cents)
+              SELECT i,'develop','board','{"developer":"script","qa":"script"}'::jsonb,
+              '{"developer":["read","patch"],"qa":["read","check","diff"],"remote_models":["script"],"files":["a.py"],"checks":["python.syntax"]}'::jsonb,
+              'automatic',jsonb_build_object('owner','octo','repository',i::text,'owner_type','user','project_number',3),10 FROM generate_series(1,8) i;
+              INSERT INTO worker_limits(project_id,request_limit,tool_limit,seconds_limit)
+                SELECT id,CASE WHEN id=1 THEN 2 ELSE 10 END,40,120 FROM projects;
+              UPDATE worker_limits SET tool_limit=1 WHERE project_id=4;
+              UPDATE worker_limits SET elapsed=seconds_limit WHERE project_id=5;
+              UPDATE projects SET spending_cents=1 WHERE id=6;
+              INSERT INTO plan_revisions(project_id,revision,status) SELECT id,1,'approved' FROM projects;
+              INSERT INTO approvals(project_id,revision,approved) SELECT id,1,true FROM projects;
+              INSERT INTO publication_jobs(project_id,revision,state) SELECT id,1,'done' FROM projects;
+              INSERT INTO tickets(project_id,revision,ticket_id,position,description,acceptance_criteria,issue_id,issue_number,board_item_id)
+              SELECT id,1,'A',1,id||'A','["edit"]'::jsonb,101,1,'card' FROM projects;
+              INSERT INTO tickets(project_id,revision,ticket_id,position,description,acceptance_criteria,issue_id,issue_number,board_item_id)
+              VALUES(2,1,'B',2,'2B','["again"]',102,2,'other');
+              INSERT INTO dependencies VALUES(2,1,'B','A')
+            """)
+            )
+        # Simulate termination after the request reservation commits, before settlement.
+        await autorun.turn(db, 3, root / "runs", settings)
+        with pytest.raises(asyncio.CancelledError):
+            await autorun.turn(db, 3, root / "runs", settings)
+        await until("SELECT count(*)=6 FROM worker_limits WHERE stopped IS NOT NULL")
+        await until("SELECT state='blocked' FROM ticket_runs WHERE project_id=8")
+        await until("SELECT count(*)=1 FROM worker_summaries")
+        await summary(db, 2)
+        assert peak == 2 and len(merges) == 2 and len(remotes) == 2
+        assert calls.count(("3A", "developer")) == 1 and len(calls) == 14
+        async with db.connect() as c:
+            assert (
+                await c.scalar(
+                    text(
+                        "SELECT jsonb_array_length(turns) FROM manager_threads WHERE project_id=2"
+                    )
+                )
+                == 1
+            )
+            assert (
+                await c.scalar(
+                    text(
+                        "SELECT base_sha FROM ticket_runs WHERE project_id=2 AND ticket_id='B'"
+                    )
+                )
+                == merges[0]
+            )
+            assert await c.scalar(
+                text(
+                    "SELECT requests=2 AND elapsed>0 AND tools>=5 AND stopped='budget' FROM worker_limits WHERE project_id=1"
+                )
+            )
+            assert await c.scalar(
+                text(
+                    "SELECT corrections=1 AND state='paused' FROM ticket_runs WHERE project_id=1"
+                )
+            )
+            unknown = await c.scalar(
+                text(
+                    "SELECT worker_invocation FROM provider_usage WHERE project_id=7 AND cost_usd IS NULL"
+                )
+            )
+            assert await c.scalar(
+                text(
+                    "SELECT corrections=1 AND reason='correction_exhausted' FROM ticket_runs WHERE project_id=8"
+                )
+            )
+            pending = await c.scalar(
+                text("SELECT pending FROM worker_limits WHERE project_id=3")
+            )
+            assert await c.scalar(
+                text(
+                    "SELECT count(*)=3 FROM worker_limits WHERE project_id IN (4,5,6) AND stopped='budget'"
+                )
+            )
+            assert await c.scalar(
+                text(
+                    "SELECT tools=1 AND requests=1 FROM worker_limits WHERE project_id=4"
+                )
+            )
+            assert await c.scalar(
+                text("SELECT requests=0 FROM worker_limits WHERE project_id=5")
+            )
+            assert await c.scalar(
+                text("SELECT sum(cost_usd)=0.01 FROM provider_usage WHERE project_id=6")
+            )
+        assert unknown and pending
+        await reconcile_charge(db, unknown, Decimal(0))
+        await reconcile_charge(db, pending, Decimal(".002"))
+        with pytest.raises(ValueError):
+            await reconcile_charge(db, pending, Decimal(".002"))
+        assert await autorun.ready(db) == []
+    finally:
+        await db.dispose()

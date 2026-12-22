@@ -210,3 +210,72 @@ def test_local_limit(limit: str) -> None:
 def test_key_in_prompt() -> None:
     with pytest.raises(TrialError, match="Unsafe prompt"):
         Router().trial().call("manager", Brief, KEY.get_secret_value())
+
+
+@pytest.mark.parametrize("price", [0, 0.012, None])
+def test_worker_inference(monkeypatch: pytest.MonkeyPatch, price: float | None) -> None:
+    import asyncio
+
+    from task_manager.application.context import Context
+    from task_manager.worker.roles import Edit, generate
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", KEY.get_secret_value())
+    calls = []
+
+    def respond(request: http.Request) -> http.Response:
+        data = json.loads(request.content)
+        calls.append(request.url.path)
+        assert request.url.host == "openrouter.ai"
+        assert data["provider"]["data_collection"] == "deny"
+        assert data["provider"]["allow_fallbacks"] is False
+        assert data["provider"]["require_parameters"] is True
+        assert len(data["tools"]) == 1
+        return http.Response(
+            200,
+            json={
+                "id": "gen-test",
+                "provider": "Mock",
+                "model": data["model"],
+                "created": 1,
+                "object": "chat.completion",
+                "usage": {
+                    "prompt_tokens": 50,
+                    "completion_tokens": 12,
+                    "total_tokens": 62,
+                    "cost": price,
+                },
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": "call-1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": data["tools"][0]["function"]["name"],
+                                        "arguments": json.dumps(
+                                            {"path": "a.py", "replacement": "a=1"}
+                                        ),
+                                    },
+                                }
+                            ],
+                        },
+                    }
+                ],
+            },
+        )
+
+    with models.override_allow_model_requests(True):
+        usage, answer = asyncio.run(
+            generate(
+                Context("developer", IDS["developer"], "edit", "{}", (), "p", "v"),
+                transport=http.MockTransport(respond),
+            )
+        )
+    assert calls == ["/api/v1/chat/completions"]
+    assert answer == Edit(path="a.py", replacement="a=1")
+    assert usage.cost_usd == (None if price is None else Decimal(str(price)))

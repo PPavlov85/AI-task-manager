@@ -23,7 +23,9 @@ class ContextStore:
     def __init__(self, db: AsyncEngine):
         self.db = db
 
-    async def prepare(self, request: Request, *, remote: bool) -> tuple[int, Context]:
+    async def prepare(
+        self, request: Request, *, remote: bool, sources: dict[str, str] | None = None
+    ) -> tuple[int, Context]:
         async with self.db.begin() as conn:
             row = (
                 await conn.execute(
@@ -50,7 +52,7 @@ class ContextStore:
                 prompt, policy = versions()
                 files = {
                     name: excerpt(body, 1024)
-                    for name, body in row.selected_files.items()
+                    for name, body in (row.selected_files or sources or {}).items()
                     if selected(name) and name in row.role_policy.get("files", [])
                 }
                 snapshot = Snapshot(

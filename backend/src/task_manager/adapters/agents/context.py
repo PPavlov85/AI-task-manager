@@ -1,7 +1,7 @@
 from decimal import Decimal
 from time import monotonic_ns
 
-from pydantic_ai import Agent
+from pydantic_ai import Agent, UsageLimits
 from pydantic_ai.models import Model
 from pydantic_ai.models.test import TestModel
 
@@ -10,7 +10,10 @@ from task_manager.application.contracts import Contract
 
 
 class RoleGateway:
-    def __init__(self, models: dict[str, Model]):
+    def __init__(
+        self, models: dict[str, Model], outputs: dict[str, type[Contract]] | None = None
+    ):
+        self.outputs = outputs or OUTPUTS
         self.models = models.copy()
 
     @property
@@ -23,12 +26,14 @@ class RoleGateway:
             raise ValueError("unavailable role model")
         agent = Agent(
             model,
-            output_type=OUTPUTS[context.role],
+            output_type=self.outputs[context.role],
             instructions=context.instructions,
             retries=0,
         )
         start = monotonic_ns()
-        response = await agent.run(context.payload)
+        response = await agent.run(
+            context.payload, usage_limits=UsageLimits(request_limit=1)
+        )
         elapsed = (monotonic_ns() - start) // 1_000_000
         stats = response.usage
         details = response.response.provider_details or {}
