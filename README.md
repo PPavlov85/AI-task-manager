@@ -300,3 +300,24 @@ Run the loopback disconnect and replay test with a local Docker daemon and the P
 cd backend
 uv run --locked pytest -q tests/test_postgres.py::test_event_replay
 ```
+
+### Read-only GitHub preflight (P1-16)
+
+Run this explicitly from the trusted controller checkout after setup. The owner must own both the repository and the Project. Use the Project number from its URL. The example uses a personal Project, a dedicated user token and a hidden Bash prompt. Disable shell tracing first.
+
+```bash
+(
+  read -rsp 'GitHub user token: ' TASK_MANAGER_GITHUB_USER_TOKEN
+  echo
+  export TASK_MANAGER_GITHUB_USER_TOKEN
+  backend/.venv/bin/python -m task_manager.adapters.github octo example develop 3
+)
+```
+
+For an organization, add `--organization` and supply a GitHub App installation token through `TASK_MANAGER_GITHUB_INSTALLATION_TOKEN` instead. Check the installation's repository selection, Contents, Issues, Pull requests and organization Projects permissions separately. Inspecting classic branch protection can require Administration read access. See GitHub's [Projects authentication guide](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/using-the-api-to-manage-projects) and [branch protection permissions](https://docs.github.com/en/rest/branches/branch-protection).
+
+Use `--repository-id` and `--project-id` to compare against saved identities. The default field is Status with Todo, In Progress and Done options. Override it with `--field` and one `--option` per required value.
+
+The command issues REST reads and a fixed GraphQL query. It reports repository and ref IDs, head SHA, Project and field IDs, option mappings and detected gaps. Exit 1 indicates a lookup or access failure. Exit 2 with JSON means the target resolved with gaps. Exit 0 means no gap was detected by these reads. Read access cannot establish every write grant or effective ruleset. Recheck permissions and branch policy before any later write. No repository or Project settings are saved.
+
+Run the synthetic suite without credentials using `cd backend && uv run --locked pytest -q tests/test_github.py`.
