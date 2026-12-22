@@ -5,7 +5,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-COLUMNS = "id,repository_id,target_branch,board_id,models,merge_mode,version"
+COLUMNS = "id,repository_id,target_branch,board_id,models,merge_mode,version,github,spending_cents"
 
 
 class Conflict(Exception):
@@ -49,7 +49,11 @@ async def remember(
 
 
 async def save(
-    db: AsyncEngine, key: str, project_id: int | None, values: dict[str, Any]
+    db: AsyncEngine,
+    key: str,
+    project_id: int | None,
+    values: dict[str, Any],
+    verified: int | None = None,
 ) -> dict[str, Any]:
     payload = json.dumps([project_id, values], sort_keys=True).encode()
     digest = hashlib.sha256(payload).hexdigest()
@@ -57,15 +61,26 @@ async def save(
         previous = await replay(conn, key, digest)
         if previous is not None:
             return previous
+        if values.get("github") or values["merge_mode"] == "automatic":
+            repository = (
+                values.get("repository_id")
+                if project_id is None
+                else await conn.scalar(
+                    text("SELECT repository_id FROM projects WHERE id=:id"),
+                    {"id": project_id},
+                )
+            )
+            if not verified or verified != repository:
+                raise Conflict
         if project_id is None:
             if values["expected_version"] != 0:
                 raise Conflict
-            sql = """INSERT INTO projects(repository_id,target_branch,board_id,models,merge_mode)
-                VALUES (:repository_id,:target_branch,:board_id,CAST(:models AS jsonb),:merge_mode)
+            sql = """INSERT INTO projects(repository_id,target_branch,board_id,models,merge_mode,github,spending_cents)
+                VALUES (:repository_id,:target_branch,:board_id,CAST(:models AS jsonb),:merge_mode,CAST(:github AS jsonb),:spending_cents)
                 ON CONFLICT(repository_id) DO NOTHING"""
         else:
             sql = """UPDATE projects SET target_branch=:target_branch,board_id=:board_id,
-                models=CAST(:models AS jsonb),merge_mode=:merge_mode,version=version+1
+                models=CAST(:models AS jsonb),merge_mode=:merge_mode,github=CAST(:github AS jsonb),spending_cents=:spending_cents,version=version+1
                 WHERE id=:id AND version=:expected_version"""
         row = (
             (
@@ -74,6 +89,7 @@ async def save(
                     {
                         **values,
                         "id": project_id,
+                        "github": json.dumps(values.get("github")),
                         "models": json.dumps(values["models"]),
                     },
                 )

@@ -620,7 +620,21 @@ async def workspaces(url: URL, root: Path) -> None:
 
 
 @pytest.mark.docker
-def test_projects_api(disposable_url: URL) -> None:
+def test_projects_api(disposable_url: URL, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def lookup(target: Target, token: SecretStr) -> Report:
+        return Report(
+            111,
+            "Repo",
+            "Branch",
+            "a" * 40,
+            "PVT_example",
+            "Status",
+            {},
+            "personal",
+            () if target.project_number == 3 else ("required_checks_missing",),
+        )
+
+    monkeypatch.setattr("task_manager.api.preflight", lookup)
     asyncio.run(api_scenario(disposable_url))
 
 
@@ -693,7 +707,19 @@ async def api_scenario(url: URL) -> None:
             path = f"projects/{first.json()['id']}"
             change = settings | {"expected_version": 1, "merge_mode": "automatic"}
             client.headers["Idempotency-Key"] = "edit"
+            assert (await client.put(path, json=change)).status_code == 409
+            github = {"owner": "octo", "repository": "sample", "project_number": 2}
+            change.update(github=github, spending_cents=10)
+            for number in (2, 3):
+                github["project_number"] = number
+                checked = await client.post(
+                    "preflight", json={"github": github, "target_branch": "develop"}
+                )
+                assert checked.status_code == 200
+                if number == 2:
+                    assert (await client.put(path, json=change)).status_code == 409
             edited = await client.put(path, json=change)
+            assert edited.json()["spending_cents"] == 10
             assert (
                 edited.json()["version"] == 2
                 and edited.json()["merge_mode"] == "automatic"

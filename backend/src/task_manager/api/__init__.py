@@ -5,17 +5,20 @@ import os
 import secrets
 import time
 from collections.abc import AsyncIterator
+from pathlib import Path as FilePath
 from typing import Annotated, Any, Literal
 
 import uvicorn
 from fastapi import FastAPI, Header, Path, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.middleware.base import RequestResponseEndpoint
 
 from task_manager.adapters.agents.planning import OfflinePlanning
+from task_manager.adapters.github import PreflightError, Target, preflight
 from task_manager.adapters.postgres import development_engine, events
 from task_manager.adapters.postgres.planning import command, read
 from task_manager.adapters.postgres.projects import Conflict, projects, save
@@ -48,7 +51,28 @@ class Models(BaseModel):
     qa: ModelId
 
 
+class GitHubTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    owner: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$")
+    repository: str = Field(pattern=r"^[a-zA-Z0-9_.-]{1,100}$")
+    project_number: int = Field(gt=0, lt=2**31)
+    owner_type: Literal["user", "organization"] = "user"
+
+
+class Lookup(BaseModel):
+    github: GitHubTarget
+    target_branch: str
+
+
+class Verified(BaseModel):
+    repository_id: int
+    board_id: str
+    gaps: list[str]
+
+
 class SettingsCommand(BaseModel):
+    spending_cents: int = Field(default=0, ge=0, le=2147483647)
+    github: GitHubTarget | None = None
     model_config = ConfigDict(extra="forbid", strict=True)
     expected_version: int = Field(ge=0, le=MAX_ID)
     target_branch: str = Field(
@@ -78,6 +102,18 @@ class Registration(SettingsCommand):
     repository_id: int = Field(gt=0, le=MAX_ID)
 
 
+class Project(BaseModel):
+    id: int
+    version: int
+    repository_id: int
+    target_branch: str
+    board_id: str | None
+    models: dict[str, str]
+    merge_mode: str
+    spending_cents: int = 0
+    github: GitHubTarget | None = None
+
+
 def error(status: int) -> JSONResponse:
     return JSONResponse({"detail": "Request rejected"}, status_code=status)
 
@@ -98,6 +134,8 @@ def create_app(
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=PREFIX + "/openapi.json")
     sessions: dict[str, tuple[str, float]] = {}
 
+    verified: dict[str, tuple[Lookup, Verified, float]] = {}
+
     @app.middleware("http")
     async def guard(request: Request, call_next: RequestResponseEndpoint) -> Response:
         headers = request.headers
@@ -107,6 +145,8 @@ def create_app(
             (write or origins) and origins != ["http://" + host]
         ):
             return error(403)
+        if not write and not request.url.path.startswith("/api/"):
+            return await call_next(request)
         if request.url.path != PREFIX + "/session" or request.method != "POST":
             session = sessions.get(request.cookies.get("owner", ""))
             if not session or session[1] <= time.monotonic():
@@ -135,27 +175,86 @@ def create_app(
             return error(401)
         sid, csrf = secrets.token_urlsafe(), secrets.token_urlsafe()
         sessions.clear()
+        verified.clear()
         sessions[sid] = (csrf, time.monotonic() + TTL)
         response.set_cookie(
             "owner", sid, httponly=True, samesite="strict", max_age=TTL, path=PREFIX
         )
         return {"csrf": csrf}
 
-    @app.get(PREFIX + "/projects")
+    @app.get(PREFIX + "/session")
+    async def session_info(request: Request) -> dict[str, str]:
+        return {"csrf": sessions[request.cookies["owner"]][0]}
+
+    @app.delete(PREFIX + "/session")
+    async def logout(request: Request, response: Response) -> None:
+        sid = request.cookies["owner"]
+        sessions.pop(sid, None)
+        verified.pop(sid, None)
+        response.delete_cookie("owner", path=PREFIX)
+
+    @app.post(PREFIX + "/preflight", response_model=Verified)
+    async def lookup(request: Request, body: Lookup) -> Verified | Response:
+        sid = request.cookies["owner"]
+        verified.pop(sid, None)
+        name = (
+            "TASK_MANAGER_GITHUB_INSTALLATION_TOKEN"
+            if body.github.owner_type == "organization"
+            else "TASK_MANAGER_GITHUB_USER_TOKEN"
+        )
+        try:
+            report = await preflight(
+                Target(branch=body.target_branch, **body.github.model_dump()),
+                SecretStr(os.environ.get(name, "")),
+            )
+        except PreflightError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=422)
+        result = Verified(
+            repository_id=report.repository_id,
+            board_id=report.project_id,
+            gaps=list(report.gaps),
+        )
+        if sid in sessions:
+            verified[sid] = (body, result, time.monotonic() + 300)
+        return result
+
+    def eligibility(request: Request, body: SettingsCommand) -> int | None:
+        check = verified.get(request.cookies["owner"])
+        if not check:
+            return None
+        lookup, result, expiry = check
+        if (
+            time.monotonic() >= expiry
+            or body.github != lookup.github
+            or body.target_branch != lookup.target_branch
+            or body.board_id != result.board_id
+            or (body.merge_mode == "automatic" and result.gaps)
+        ):
+            return None
+        return result.repository_id
+
+    @app.get(PREFIX + "/projects", response_model=list[Project])
     async def listing() -> list[dict[str, Any]]:
         return await projects(db)
 
-    @app.post(PREFIX + "/projects", status_code=201)
-    async def register(command: Registration, key: Key) -> dict[str, Any]:
-        return await save(db, key, None, command.model_dump())
+    @app.post(PREFIX + "/projects", response_model=Project, status_code=201)
+    async def register(
+        request: Request, command: Registration, key: Key
+    ) -> dict[str, Any]:
+        return await save(
+            db, key, None, command.model_dump(), eligibility(request, command)
+        )
 
-    @app.put(PREFIX + "/projects/{project_id}")
+    @app.put(PREFIX + "/projects/{project_id}", response_model=Project)
     async def update(
+        request: Request,
         project_id: Annotated[int, Path(gt=0, le=MAX_ID)],
         command: SettingsCommand,
         key: Key,
     ) -> dict[str, Any]:
-        return await save(db, key, project_id, command.model_dump())
+        return await save(
+            db, key, project_id, command.model_dump(), eligibility(request, command)
+        )
 
     gateway = planner or OfflinePlanning()
     base = PREFIX + "/projects/{project_id}"
@@ -236,6 +335,9 @@ def create_app(
             headers={"X-Accel-Buffering": "no"},
         )
 
+    dist = FilePath(__file__).resolve().parents[4] / "frontend/dist"
+    if dist.is_dir():
+        app.mount("/", StaticFiles(directory=dist, html=True))
     return app
 
 

@@ -281,6 +281,8 @@ async def inspect_target(client: httpx.AsyncClient, t: Target) -> Report:
             gaps.append("up_to_date_not_required")
         if (policy.get("enforce_admins") or {}).get("enabled") is not True:
             gaps.append("admin_bypass_possible")
+        if (policy.get("allow_force_pushes") or {}).get("enabled"):
+            gaps.append("force_pushes_allowed")
     return Report(
         repo["id"],
         identifier(repo["node_id"]),
