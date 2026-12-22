@@ -11,6 +11,68 @@ from task_manager.application.contracts import Ticket
 from task_manager.application.planning import Edit, Message, Version, propose
 
 
+def turns(history: list[str]) -> list[dict[str, Any]]:
+    result = []
+    for entry in history:
+        owner, reply = json.loads(entry)
+        try:
+            brief = json.loads(reply)
+        except json.JSONDecodeError:
+            brief = None
+        result.append(
+            {"owner": owner, "manager": brief if isinstance(brief, dict) else reply}
+        )
+    return result
+
+
+async def workspace(db: AsyncEngine, project: int) -> dict[str, Any]:
+    # One snapshot binds every visible ticket and publication count to the
+    # version used for the owner's decision.
+    async with db.connect() as conn:
+        row = (
+            (
+                await conn.execute(
+                    text("""
+            SELECT p.version,p.github,coalesce(m.turns,'[]') turns,
+                   r.revision,r.status,j.state publication,
+                   (SELECT approved FROM approvals WHERE project_id=p.id
+                     AND revision=r.revision AND run_id IS NULL ORDER BY id DESC LIMIT 1) approved,
+                   coalesce((SELECT jsonb_agg(jsonb_build_object(
+                     'ticket_id',t.ticket_id,'description',t.description,
+                     'acceptance_criteria',t.acceptance_criteria,
+                     'dependencies',ARRAY(SELECT requires FROM dependencies d WHERE
+                        (d.project_id,d.revision,d.ticket_id)=(t.project_id,t.revision,t.ticket_id) ORDER BY requires),
+                     'issue_number',t.issue_number,
+                     'published',coalesce(t.issue_id>0 AND t.issue_number>0
+                        AND t.issue_node_id IS NOT NULL AND trim(t.board_item_id)<>'',false))
+                     ORDER BY t.position) FROM tickets t
+                     WHERE t.project_id=p.id AND t.revision=r.revision),'[]') tickets
+            FROM projects p LEFT JOIN manager_threads m ON m.project_id=p.id
+            LEFT JOIN plan_revisions r ON r.project_id=p.id AND r.revision=(
+                SELECT max(revision) FROM plan_revisions WHERE project_id=p.id)
+            LEFT JOIN publication_jobs j ON j.project_id=p.id AND j.revision=r.revision
+            WHERE p.id=:project
+        """),
+                    {"project": project},
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if row is None:
+            raise Conflict
+        result = dict(row)
+        result["turns"] = turns(row["turns"])
+        result["ready"] = bool(
+            row["approved"]
+            and row["status"] == "approved"
+            and row["publication"] == "done"
+            and row["tickets"]
+            and all(ticket["published"] for ticket in row["tickets"])
+        )
+        return result
+
+
 async def read(
     db: AsyncEngine, project: int, revision: int | None = None
 ) -> dict[str, Any]:
@@ -37,13 +99,7 @@ async def read(
             raise Conflict
         result = dict(row)
         if revision is None:
-            result["turns"] = [
-                {
-                    "owner": owner,
-                    "manager": json.loads(reply) if reply.endswith("}") else reply,
-                }
-                for owner, reply in map(json.loads, row["turns"])
-            ]
+            result["turns"] = turns(row["turns"])
         return result
 
 

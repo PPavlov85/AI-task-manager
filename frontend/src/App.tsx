@@ -15,6 +15,7 @@ import {
   Workflow,
 } from "lucide-react";
 import { api, Failure, problem, type Schema } from "./api";
+import Planning from "./Planning";
 import Settings from "./Settings";
 
 function Brand() {
@@ -160,6 +161,7 @@ function Login({
 export default function App() {
   const cache = useQueryClient();
   const [expired, setExpired] = useState(false);
+  const [planning, showPlan] = useState(false);
   const [active, select] = useState<number | null>(null);
   const session = useQuery({
     queryKey: ["session"],
@@ -170,6 +172,7 @@ export default function App() {
   function reset(expired: boolean) {
     cache.clear();
     select(null);
+    showPlan(false);
     setExpired(expired);
     cache.setQueryData(["session"], null);
   }
@@ -221,7 +224,10 @@ export default function App() {
           <div className="eyebrow">Workspace</div>
           <button
             className={active === null ? "active" : ""}
-            onClick={() => select(null)}
+            onClick={() => {
+              select(null);
+              showPlan(false);
+            }}
           >
             <Plus />
             New project
@@ -230,7 +236,10 @@ export default function App() {
             <button
               key={p.id}
               className={active === p.id ? "active" : ""}
-              onClick={() => select(p.id)}
+              onClick={() => {
+                select(p.id);
+                showPlan(true);
+              }}
             >
               <Box />
               {p.github?.repository || "Repository " + p.repository_id}
@@ -242,19 +251,46 @@ export default function App() {
         ) : projects.isPending ? (
           <p>Loading projects…</p>
         ) : (
-          <Settings
-            key={current?.id ?? 0}
-            project={current}
-            csrf={csrf}
-            expire={() => reset(true)}
-            saved={(p) => {
-              cache.setQueryData<Schema["Project"][]>(["projects"], (old) => [
-                ...(old ?? []).filter((x) => x.id !== p.id),
-                p,
-              ]);
-              select(p.id);
-            }}
-          />
+          <div className="projectPage">
+            {current && (
+              <nav aria-label="Project views">
+                <button aria-pressed={planning} onClick={() => showPlan(true)}>
+                  Manager & plan
+                </button>
+                <button
+                  aria-pressed={!planning}
+                  onClick={() => {
+                    showPlan(false);
+                    void projects.refetch();
+                  }}
+                >
+                  Settings
+                </button>
+              </nav>
+            )}
+            {current && planning ? (
+              <Planning
+                key={current.id}
+                project={current}
+                csrf={csrf}
+                expire={() => reset(true)}
+              />
+            ) : (
+              <Settings
+                key={current?.id ?? 0}
+                project={current}
+                csrf={csrf}
+                expire={() => reset(true)}
+                saved={(p) => {
+                  cache.setQueryData<Schema["Project"][]>(
+                    ["projects"],
+                    (old) => [...(old ?? []).filter((x) => x.id !== p.id), p],
+                  );
+                  select(p.id);
+                }}
+              />
+            )}
+          </div>
         )}
       </div>
     </div>

@@ -31,6 +31,7 @@ from task_manager.adapters.postgres import engine
 from task_manager.adapters.postgres.context import ContextStore
 from task_manager.adapters.postgres.execution import Execution
 from task_manager.adapters.postgres.merge import merge
+from task_manager.adapters.postgres.planning import workspace
 from task_manager.adapters.postgres.publication import publish
 from task_manager.adapters.postgres.pulls import submit
 from task_manager.adapters.postgres.queue import PostgresQueue
@@ -743,6 +744,9 @@ async def planning_scenario(
             url, headers={"Idempotency-Key": key}, json={"expected_version": v}
         )
 
+    view = path + "/planning"
+    empty = (await client.get(view)).json()
+    assert empty["turns"] == empty["tickets"] == [] and not empty["ready"]
     messages = path + "/messages"
     body = {"expected_version": 2, "message": "Add numbers\nDocument addition"}
     client.headers["Idempotency-Key"] = "chat"
@@ -798,6 +802,10 @@ async def planning_scenario(
     else:
         revision, version, key = 2, 5, "race-approve"
     assert approval.json()["status"] == "approved"
+    queued = (await client.get(view)).json()
+    assert queued["publication"] == "queued" and not queued["ready"]
+    assert queued["turns"] == thread["turns"]
+    assert [t["ticket_id"] for t in queued["tickets"]] == ["T1", "T2"]
     job = approval.json()["job_id"]
     assert (await client.get(path + "/jobs/" + job)).json()["state"] == "queued"
     async with db.connect() as conn:
@@ -1259,11 +1267,20 @@ async def publication_scenario(url: URL) -> None:
                     await c.scalar(text("SELECT state FROM publication_jobs"))
                     == "paused"
                 )
+            partial = await workspace(db, 1)
+            assert not partial["ready"] and partial["publication"] == "paused"
+            assert (
+                partial["tickets"][0]["issue_number"] == 1
+                and not partial["tickets"][0]["published"]
+            )
             issues[0]["body"] = "Human replaced the body"
             await db.dispose()
             assert await publish(db, 1, 1, api)
             assert await publish(db, 1, 1, api)
             assert len(operations) == 4 and len(issues) == len(items) == 2
+            complete = await workspace(db, 1)
+            assert complete["ready"] and complete["publication"] == "done"
+            assert all(t["published"] for t in complete["tickets"])
             assert issues[0]["body"] == "Human replaced the body"
             assert "ai-task-manager:ticket:" in issues[1]["body"]
             assert (
