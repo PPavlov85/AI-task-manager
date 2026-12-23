@@ -123,3 +123,46 @@ def test_discovery_requires_tests(repo: Path) -> None:
         repo, head(repo), FILES | {"test_case.py"}, "python.unittest", 10
     )
     assert actual.outcome == Outcome.PASSED
+
+
+@pytest.mark.docker
+def test_retire_owned_container() -> None:
+    from uuid import uuid4
+
+    from task_manager.adapters.runner.docker import retire
+
+    for owned in (True, False):
+        token = uuid4().hex
+        name = "fixture-" + token
+        cid = subprocess.check_output(
+            [
+                "docker",
+                "create",
+                "--pull=never",
+                "--name",
+                name,
+                "--label",
+                "task-manager.runner=" + (token if owned else "foreign"),
+                IMAGE,
+                "python",
+                "-V",
+            ],
+            text=True,
+        ).strip()
+        try:
+            if owned:
+                retire(token)
+                retire(token)
+                assert not subprocess.check_output(
+                    ["docker", "ps", "-aq", "--filter", "id=" + cid]
+                )
+            else:
+                with pytest.raises(PermissionError):
+                    retire(token)
+                assert subprocess.check_output(
+                    ["docker", "ps", "-aq", "--filter", "id=" + cid]
+                )
+        finally:
+            subprocess.run(
+                ["docker", "rm", "-f", cid], capture_output=True, check=False
+            )

@@ -25,9 +25,12 @@ from task_manager.adapters.postgres.publication import publish
 from task_manager.adapters.postgres.pulls import submit
 from task_manager.settings import Settings
 from task_manager.worker.candidate import candidate
+from task_manager.worker.recovery import recover_local
 
 
-async def advance(db: AsyncEngine, p: int, root: Path, timeout: float) -> None:
+async def advance(
+    db: AsyncEngine, p: int, root: Path, timeout: float, *, recover: bool = False
+) -> None:
     async with db.connect() as c:
         row = (
             (
@@ -78,6 +81,13 @@ async def advance(db: AsyncEngine, p: int, root: Path, timeout: float) -> None:
         follow_redirects=False,
         timeout=20,
     ) as client:
+        if recover and row["publication"] == "paused":
+            await publish(
+                db, p, row["revision"], Publication(client, report), observe_only=True
+            )
+            return
+        if recover and (not row["run"] or row["publication"] != "done"):
+            return
         if row["publication"] == "queued":
             await publish(db, p, row["revision"], Publication(client, report))
             return
@@ -93,6 +103,8 @@ async def advance(db: AsyncEngine, p: int, root: Path, timeout: float) -> None:
             or r.target != target.branch
         ):
             return
+        if recover and r.state not in ("pr_pending", "confirming"):
+            return
         if r.state in ("developing", "verifying"):
             if not os.environ.get("OPENROUTER_API_KEY"):
                 raise PermissionError
@@ -105,8 +117,16 @@ async def advance(db: AsyncEngine, p: int, root: Path, timeout: float) -> None:
                 timeout,
             )
         elif r.state == "pr_pending":
-            await charge(db, r, 1)
-            await submit(db, r.id, root, GitHubPulls(client, target, report, token))
+            if not recover:
+                await charge(db, r, 1)
+            await submit(
+                db,
+                r.id,
+                root,
+                GitHubPulls(client, target, report, token),
+                observe_only=recover,
+                expected=r,
+            )
         elif r.state in ("awaiting_merge", "confirming"):
             if r.state != "confirming":
                 await charge(db, r, 1)
@@ -125,7 +145,7 @@ async def finish(db: AsyncEngine, p: int, reason: str | None) -> None:
             elapsed=elapsed+greatest(0,extract(epoch FROM clock_timestamp()-started)),started=NULL,
             stopped=CASE WHEN pending IS NOT NULL OR EXISTS (SELECT FROM provider_usage WHERE project_id=:p
                 AND worker_invocation IS NOT NULL AND cost_usd IS NULL) THEN 'uncertain'
-                WHEN CAST(:reason AS text)='budget' THEN 'budget' END
+                WHEN CAST(:reason AS text)='budget' THEN 'budget' ELSE stopped END
             WHERE project_id=:p RETURNING stopped"""),
             {"p": p, "reason": reason},
         )
@@ -187,7 +207,8 @@ async def ready(db: AsyncEngine) -> list[int]:
             LEFT JOIN ticket_runs r ON r.project_id=p.id AND r.released_at IS NULL
             WHERE v.revision=(SELECT max(revision) FROM plan_revisions WHERE project_id=p.id)
             AND v.status='approved' AND j.state IN ('queued','done')
-            AND w.stopped IS NULL AND w.started IS NULL AND p.github IS NOT NULL
+            AND w.stopped IS NULL AND w.started IS NULL AND w.pending IS NULL AND p.github IS NOT NULL
+            AND r.runner_token IS NULL AND NOT EXISTS (SELECT FROM jobs WHERE run_id=r.id AND state!='done')
             AND NOT EXISTS (SELECT FROM worker_summaries s WHERE s.project_id=p.id AND s.revision=v.revision)
             AND (r.id IS NULL OR r.state IN ('developing','verifying','pr_pending','confirming')
                 OR (r.state='awaiting_merge' AND (r.approved_sha IS NOT NULL OR p.merge_mode='automatic')))
@@ -200,14 +221,7 @@ async def ready(db: AsyncEngine) -> list[int]:
 async def serve(
     db: AsyncEngine, root: Path, settings: Settings, stop: asyncio.Event
 ) -> None:
-    async with db.connect() as c:
-        interrupted = list(
-            await c.scalars(
-                text("SELECT project_id FROM worker_limits WHERE started IS NOT NULL")
-            )
-        )
-    for p in interrupted:
-        await finish(db, p, "uncertain")
+    await startup(db, root, settings)
     active: dict[int, asyncio.Task[None]] = {}
     async with asyncio.TaskGroup() as group:
         while not stop.is_set():
@@ -221,3 +235,40 @@ async def serve(
                 await asyncio.wait_for(stop.wait(), settings.worker_poll_seconds)
             except TimeoutError:
                 pass
+
+
+async def startup(db: AsyncEngine, root: Path, settings: Settings) -> None:
+    async with db.connect() as c:
+        projects = (
+            await c.execute(
+                text("""
+          SELECT w.project_id,w.started,w.pending,r.state,
+            EXISTS(SELECT FROM publication_jobs j WHERE j.project_id=w.project_id AND j.state='paused'
+             AND j.revision=(SELECT max(revision) FROM plan_revisions WHERE project_id=w.project_id)) AS publication,
+            EXISTS(SELECT FROM external_operations o WHERE o.project_id=w.project_id AND o.state='pending'
+             AND o.operation_key IN ('push:'||r.id||':'||a.candidate_sha,'pr:'||r.id||':'||a.candidate_sha)) AS pending_pr,
+            EXISTS(SELECT FROM provider_usage u WHERE u.project_id=w.project_id AND u.worker_invocation IS NOT NULL AND u.cost_usd IS NULL) AS unknown
+          FROM worker_limits w LEFT JOIN ticket_runs r ON r.project_id=w.project_id AND r.released_at IS NULL
+          LEFT JOIN attempts a ON a.run_id=r.id AND a.attempt=r.corrections+1
+        """)
+            )
+        ).all()
+    for row in projects:
+        p = row.project_id
+        valid = await recover_local(db, root, p)
+        uncertain = row.pending is not None or row.unknown
+        if (
+            valid
+            and not uncertain
+            and (
+                row.publication
+                or row.state == "confirming"
+                or (row.state == "pr_pending" and row.pending_pr)
+            )
+        ):
+            try:
+                await advance(db, p, root, settings.check_timeout, recover=True)
+            except Exception:  # noqa: BLE001 - never disclose transport errors
+                valid = False
+        if row.started or uncertain or not valid:
+            await finish(db, p, "uncertain")

@@ -136,6 +136,27 @@ it("approves only the displayed SHA once and blocks a changed head", async () =>
 it("shows a second rejection without offering another attempt", async () => {
   const { fetch } = setup();
   await screen.findByText("Pause");
+  fetch.mockResolvedValueOnce(Response.json({})).mockResolvedValueOnce(
+    Response.json({
+      ...snapshot,
+      run: {
+        ...run,
+        state: "blocked",
+        reason: "correction_exhausted",
+        qa: "reject",
+      },
+    }),
+  );
+  await userEvent.click(screen.getByText("Pause"));
+  expect(await screen.findByText(/Second rejection/)).toBeVisible();
+  expect(screen.getByText("Record decision to keep on hold")).toBeEnabled();
+  expect(screen.queryByText("Reverify restored commit")).toBeNull();
+  expect(screen.queryByText("Resolve and resume")).toBeNull();
+});
+
+it("keeps resume disabled for a pending reconciliation and displays owner decisions", async () => {
+  const { fetch } = setup();
+  await screen.findByText("Pause");
   fetch
     .mockResolvedValueOnce(Response.json({}))
     .mockResolvedValueOnce(
@@ -143,13 +164,14 @@ it("shows a second rejection without offering another attempt", async () => {
         ...snapshot,
         run: {
           ...run,
-          state: "blocked",
-          reason: "correction_exhausted",
-          qa: "reject",
+          state: "paused",
+          resumable: true,
+          recovery_hold: true,
+          history: [{ decision: "hold", time: "2026-01-02", version: 5 }],
         },
       }),
     );
   await userEvent.click(screen.getByText("Pause"));
-  expect(await screen.findByText(/Second rejection/)).toBeVisible();
-  expect(screen.queryByRole("button")).toBeNull();
+  expect(await screen.findByText("Resolve and resume")).toBeDisabled();
+  expect(screen.getByText(/hold · version 5/)).toBeVisible();
 });

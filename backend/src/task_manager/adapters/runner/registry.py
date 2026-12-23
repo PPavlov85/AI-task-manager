@@ -78,7 +78,12 @@ def snapshot(
 
 
 def check(
-    root: Path, sha: str, names: frozenset[str], check_id: str, timeout: float
+    root: Path,
+    sha: str,
+    names: frozenset[str],
+    check_id: str,
+    timeout: float,
+    token: str | None = None,
 ) -> Evidence:
     profile = PROFILES.get(check_id)
     if profile is None:
@@ -94,7 +99,7 @@ def check(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError
-        result = execute(sha, sources, profile, remaining)
+        result = execute(sha, sources, profile, remaining, token)
     except (TimeoutError, subprocess.TimeoutExpired):
         return Evidence(
             sha,

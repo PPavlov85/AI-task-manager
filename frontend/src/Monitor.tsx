@@ -206,7 +206,42 @@ export default function Monitor({
                       : "Pending owner approval"}
                   </p>
                 )}
+                {r.recovery_hold && ["paused", "blocked"].includes(r.state) && (
+                  <p role="alert">
+                    Recovery pending. Check worker activity, charges and limits
+                    before resuming.
+                  </p>
+                )}
+                {r.reason === "checkout" && (
+                  <p>
+                    Preserve local edits and restore the recorded checkout
+                    before resuming.
+                  </p>
+                )}
                 <fieldset disabled={!fresh || busy}>
+                  {r.active &&
+                    (r.state === "paused" || r.state === "blocked") && (
+                      <button onClick={() => send("hold")}>
+                        Record decision to keep on hold
+                      </button>
+                    )}
+                  {r.active &&
+                    r.state === "blocked" &&
+                    r.reason === "drift" &&
+                    r.head && (
+                      <>
+                        <p>
+                          Restore the reviewed branch and original base first.
+                          This reruns checks and QA on the same commit.
+                        </p>
+                        <button
+                          disabled={r.recovery_hold}
+                          onClick={() => send("reverify")}
+                        >
+                          Reverify restored commit
+                        </button>
+                      </>
+                    )}
                   {running && (
                     <>
                       <button onClick={() => send("pause")}>Pause</button>
@@ -221,20 +256,38 @@ export default function Monitor({
                         Confirm pending work is resolved before resuming this
                         ticket.
                       </p>
-                      <button onClick={() => send("resolve")}>
+                      <button
+                        disabled={r.recovery_hold}
+                        onClick={() => send("resolve")}
+                      >
                         Resolve and resume
                       </button>
                     </>
                   )}
                   {running && r.state === "awaiting_merge" && (
                     <button
-                      disabled={r.expired || !r.head}
+                      disabled={r.recovery_hold || r.expired || !r.head}
                       onClick={() => send("merge")}
                     >
                       Merge displayed head {r.head?.slice(0, 8)}
                     </button>
                   )}
                 </fieldset>
+                {r.history?.length > 0 && (
+                  <>
+                    <h3>Owner decisions</h3>
+                    <ol>
+                      {r.history.map((item, index) => (
+                        <li key={index}>
+                          <time dateTime={item.time}>
+                            {new Date(item.time).toLocaleString()}
+                          </time>
+                          {label(item.decision)} · version {item.version}
+                        </li>
+                      ))}
+                    </ol>
+                  </>
+                )}
               </>
             ) : (
               <p>

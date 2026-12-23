@@ -46,6 +46,18 @@ def checkout(path: Path, url: str, token: SecretStr, r: Run, branch: str) -> Non
     files.git(path, "checkout", "-b", branch, r.base, "--")
 
 
+def verify_marker(path: Path, marker: str) -> None:
+    file = path / ".git" / "task-manager-owner"
+    if (
+        path.is_symlink()
+        or (path / ".git").is_symlink()
+        or file.is_symlink()
+        or not file.is_file()
+        or file.read_text() != marker
+    ):
+        raise files.Conflict
+
+
 def clean(path: Path, branch: str, expected: str) -> None:
     if (
         path.is_symlink()
@@ -93,7 +105,7 @@ async def work(
             return
         row = (
             await c.execute(
-                text("""SELECT checkout_path,feature_branch,role_policy,required_checks,
+                text("""SELECT checkout_marker,runner_token,checkout_path,feature_branch,role_policy,required_checks,
           a.id AS attempt,w.feedback,t.selected_files,r.context_snapshot,
           (SELECT candidate_sha FROM attempts WHERE run_id=r.id AND attempt=1) AS prior
           FROM ticket_runs r JOIN projects p ON p.id=r.project_id
@@ -103,6 +115,9 @@ async def work(
                 vars(r),
             )
         ).one()
+        if row.runner_token:
+            raise PermissionError
+        marker = row.checkout_marker
         names = frozenset(row.role_policy["files"])
         if (
             not names
@@ -126,13 +141,14 @@ async def work(
         ):
             raise PermissionError
         if not row.checkout_path:
+            marker = uuid4().hex
             path = root / uuid4().hex
             branch = f"feature/run-{r.id}-{path.name}"
             await c.execute(
                 text(
-                    "UPDATE ticket_runs SET checkout_path=:path,feature_branch=:branch WHERE id=:id"
+                    "UPDATE ticket_runs SET checkout_marker=:marker,checkout_path=:path,feature_branch=:branch WHERE id=:id"
                 ),
-                {"path": str(path), "branch": branch, "id": r.id},
+                {"marker": marker, "path": str(path), "branch": branch, "id": r.id},
             )
         else:
             path = Path(row.checkout_path)
@@ -148,6 +164,11 @@ async def work(
     )
     if not row.checkout_path or (not path.exists() and dev and not r.corrections):
         await local(checkout, path, url, token, r, branch)
+        if marker:
+            with (path / ".git" / "task-manager-owner").open("x") as f:
+                f.write(marker)
+    if marker:
+        verify_marker(path, marker)
     expected = r.head or row.prior or r.base
     await local(clean, path, branch, expected)
     docs = {n: await local(files.read, path, n) for n in names}
@@ -158,10 +179,24 @@ async def work(
             raise PermissionError
         for profile in row.required_checks:
             await charge(db, r)
-            result = await local(check, path, r.head, names, profile, timeout)
+            runner = uuid4().hex
+            async with locked(db, r, "verifying") as c:
+                if not c or not await c.scalar(
+                    text(
+                        "UPDATE ticket_runs SET runner_token=:token WHERE id=:id AND runner_token IS NULL RETURNING id"
+                    ),
+                    {**vars(r), "token": runner},
+                ):
+                    return
+            result = await local(check, path, r.head, names, profile, timeout, runner)
             result.require_candidate(r.head)
             async with locked(db, r, r.state) as c:
-                if not c:
+                if not c or not await c.scalar(
+                    text(
+                        "UPDATE ticket_runs SET runner_token=NULL WHERE id=:id AND runner_token=:token RETURNING id"
+                    ),
+                    {**vars(r), "token": runner},
+                ):
                     return
                 await c.execute(
                     text("""INSERT INTO checks(attempt_id,candidate_sha,check_id,image_digest,exit_code,
