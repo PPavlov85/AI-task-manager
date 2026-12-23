@@ -571,3 +571,43 @@ record later requests. Never run two controllers against the same projects.
 Run `make quality` for interruption and restore coverage. The restore test
 dumps a disposable database, restores into another database in the test
 container and compares the timeline, holds, job receipts and pending effects.
+
+### Repeatable offline browser validation (P1-25)
+
+From the repository root on Linux with Git, local Docker, Node 24, Python
+3.13 and uv installed, run
+
+```sh
+make e2e-setup && make e2e
+```
+
+Setup downloads locked dependencies and the two digest-pinned images when
+needed. It uses Google Chrome if available and otherwise installs Playwright's
+Chromium headless shell. Ensure the browser's system libraries are installed.
+After setup, `make e2e` builds the SPA and runs the same offline scenario twice
+in separate Python processes. Do not start a development API or database.
+No live account or credentials are required.
+
+Each pass starts an ephemeral loopback API, browser context, PostgreSQL
+container with temporary storage, worker and four Git repositories. The
+test uses the application’s offline planning roles and scripted Developer
+and QA responses. GitHub preflight and HTTP replies are scripted. Fetch,
+push, merge and isolated Docker checks use real local tools. Only the
+project policy and worker limits are provisioned directly in PostgreSQL.
+
+The browser checks denied credentials, refusal, editing and approving a
+dependent plan, ordered publication, one QA correction and manual merge.
+It verifies the next ticket uses the confirmed merge as its base. Other
+projects exercise automatic merge with failing checks and missing strict
+protection, a second rejection, and spending exhaustion. The worker and
+HTTP listener restart while a manual approval is pending. The app session
+survives the listener restart so Playwright can check the browser's event
+cursor, disabled stale controls and timeline count after reconnect.
+
+On failure, inspect `backend/test-results/offline.json`. CI uploads this
+sanitized sequence of checkpoints, HTTP statuses and Playwright action names
+for seven days. The trace excludes input values, headers, response bodies,
+screenshots and DOM snapshots. Raw tracing stays inside the temporary
+workspace. Teardown closes the listener, worker, database pool and browser,
+then checks that the temporary repository tree, test PostgreSQL container
+and labeled check containers are gone. The next run clears the old report.

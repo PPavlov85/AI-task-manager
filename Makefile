@@ -24,3 +24,17 @@ db-migrate:
 
 db-down:
 	docker compose down
+
+# Keep network-dependent installation separate from the repeatable offline run.
+.PHONY: e2e-setup e2e
+e2e-setup:
+	docker image inspect $(PG_IMAGE) >/dev/null 2>&1 || docker pull $(PG_IMAGE)
+	docker image inspect $(IMAGE) >/dev/null 2>&1 || docker pull $(IMAGE)
+	cd backend && uv sync --locked
+	cd frontend && npm ci
+	command -v google-chrome >/dev/null || backend/.venv/bin/playwright install --only-shell chromium
+
+e2e:
+	cd frontend && npm run build
+	cd backend && CI=true UV_OFFLINE=1 uv run --locked --no-sync pytest -q tests/offline_e2e.py --tb=short
+	cd backend && CI=true UV_OFFLINE=1 uv run --locked --no-sync pytest -q tests/offline_e2e.py --tb=short

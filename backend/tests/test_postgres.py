@@ -6,7 +6,7 @@ import signal
 import socket
 import subprocess
 import time
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -61,7 +61,7 @@ def disposable_url(monkeypatch: pytest.MonkeyPatch) -> Iterator[URL]:
         yield url
 
 
-def isolated_database(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[URL, str]]:
+def isolated_database(monkeypatch: pytest.MonkeyPatch) -> Generator[tuple[URL, str]]:
     password = secrets.token_urlsafe(32)
     monkeypatch.setenv("POSTGRES_PASSWORD", password)
     container = docker(
