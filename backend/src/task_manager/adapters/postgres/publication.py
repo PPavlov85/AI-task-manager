@@ -24,6 +24,7 @@ class Job:
     project: int
     revision: int
     report: Report
+    observe_only: bool = False
 
     @property
     def params(self) -> dict[str, int | str]:
@@ -72,6 +73,8 @@ async def reserve(db: AsyncEngine, job: Job, key: str) -> str | None:
 
 
 async def dispatch(db: AsyncEngine, job: Job, key: str) -> str:
+    if job.observe_only:
+        raise Unresolved
     # Only the first dispatcher may send a mutation. A lost response leaves
     # pending intent for future readers to reconcile, never blindly replay.
     async with db.begin() as c:
@@ -145,9 +148,14 @@ async def publish_ticket(
 
 
 async def publish(
-    db: AsyncEngine, project: int, revision: int, api: Publication
+    db: AsyncEngine,
+    project: int,
+    revision: int,
+    api: Publication,
+    *,
+    observe_only: bool = False,
 ) -> bool:
-    job = Job(project, revision, api.report)
+    job = Job(project, revision, api.report, observe_only)
     try:
         async with db.begin() as c:
             if await authorized(c, job) == "done":
@@ -176,6 +184,8 @@ async def publish(
             )
         for row in rows:
             await publish_ticket(db, job, api, Ticket.model_validate(dict(row)))
+        if observe_only:
+            return False
         async with db.begin() as c:
             await authorized(c, job)
             return bool(

@@ -177,13 +177,20 @@ async def operation(
         return str(row.operation_id)
 
 
-async def reconcile(db: AsyncEngine, r: Run, item: Candidate, api: GitHubPulls) -> int:
+async def reconcile(
+    db: AsyncEngine,
+    r: Run,
+    item: Candidate,
+    api: GitHubPulls,
+    *,
+    observe_only: bool = False,
+) -> int:
     review = item.review
     pushed = await operation(db, r, item, "push")
     opened = await operation(db, r, item, "pr")
     remote = await api.inspect(review, opened)
     if not remote.head:
-        if pushed or opened:
+        if observe_only or pushed or opened:
             raise Drift
         await asyncio.to_thread(validate, item)
         await operation(db, r, item, "push", dispatch=True)
@@ -198,7 +205,7 @@ async def reconcile(db: AsyncEngine, r: Run, item: Candidate, api: GitHubPulls) 
         raise Drift
     await operation(db, r, item, "push", result=Remote(remote.head))
     if not remote.number:
-        if opened:
+        if observe_only or opened:
             raise Drift
         await asyncio.to_thread(validate, item)
         opened = await operation(db, r, item, "pr", dispatch=True)
@@ -216,13 +223,23 @@ async def reconcile(db: AsyncEngine, r: Run, item: Candidate, api: GitHubPulls) 
 
 
 async def submit(
-    db: AsyncEngine, run_id: int, root: Path, api: GitHubPulls
+    db: AsyncEngine,
+    run_id: int,
+    root: Path,
+    api: GitHubPulls,
+    *,
+    observe_only: bool = False,
+    expected: Run | None = None,
 ) -> int | None:
     store = Execution(db)
     root = root.resolve()
     with LocalTool(root).lock(f"run-{run_id}.lock"):
         r = await store.get(run_id)
-        if not r or r.state not in ("pr_pending", "awaiting_merge"):
+        if (
+            not r
+            or (expected is not None and r != expected)
+            or r.state not in ("pr_pending", "awaiting_merge")
+        ):
             return None
         try:
             async with locked(db, r, "pr_pending", "awaiting_merge") as c:
@@ -243,7 +260,7 @@ async def submit(
                         "head": r.head,
                     },
                 )
-            return await reconcile(db, r, item, api)
+            return await reconcile(db, r, item, api, observe_only=observe_only)
         except (
             Drift,
             PreflightError,

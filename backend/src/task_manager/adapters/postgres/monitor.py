@@ -8,7 +8,7 @@ from typing import Any, Literal
 import httpx
 from pydantic import BaseModel, Field
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from task_manager.adapters.github.merge import GitHubMerge
 from task_manager.adapters.github.pulls import Drift
@@ -38,7 +38,15 @@ class CheckResult(BaseModel):
     outcome: str
 
 
+class Recovery(BaseModel):
+    decision: str
+    time: datetime
+    version: int | None
+
+
 class RunView(BaseModel):
+    history: list[Recovery]
+    recovery_hold: bool
     id: int
     version: int
     revision: int
@@ -68,12 +76,24 @@ class Monitor(BaseModel):
 
 
 class Decision(Contract):
-    action: Literal["pause", "cancel", "resolve", "merge"]
+    action: Literal["pause", "cancel", "resolve", "merge", "hold", "reverify"]
     expected_version: int = Field(ge=0)
     head: str | None = Field(default=None, pattern="^[a-f0-9]{40}$")
 
 
 ACTIVE = ("developing", "verifying", "pr_pending", "awaiting_merge")
+
+
+async def held(c: AsyncConnection, project: int, run: int) -> bool:
+    return bool(
+        await c.scalar(
+            text("""SELECT EXISTS(SELECT FROM worker_limits WHERE project_id=:p
+        AND (stopped IS NOT NULL OR pending IS NOT NULL OR started IS NOT NULL))
+        OR EXISTS(SELECT FROM ticket_runs WHERE id=:r AND runner_token IS NOT NULL)
+        OR EXISTS(SELECT FROM jobs WHERE run_id=:r AND state!='done')"""),
+            {"p": project, "r": run},
+        )
+    )
 
 
 async def snapshot(db: AsyncEngine, project: int) -> dict[str, Any]:
@@ -157,7 +177,20 @@ async def snapshot(db: AsyncEngine, project: int) -> dict[str, Any]:
                     await candidate(c, current, Path(row.checkout_path).parent)
                 except (Drift, TypeError, KeyError):
                     expired = True
+        history = (
+            (
+                await c.execute(
+                    text("""SELECT decision,recorded_at AS time,workflow_version AS version
+            FROM recovery_log WHERE run_id=:id AND project_id=:p ORDER BY id DESC LIMIT 20"""),
+                    {"id": row.id, "p": project},
+                )
+            )
+            .mappings()
+            .all()
+        )
         result["run"] = {
+            "history": [dict(entry) for entry in history],
+            "recovery_hold": await held(c, project, row.id),
             "id": row.id,
             "version": row.workflow_version,
             "revision": row.revision,
@@ -182,7 +215,8 @@ async def snapshot(db: AsyncEngine, project: int) -> dict[str, Any]:
             ),
             "expired": expired,
             "active": row.released_at is None and bool(row.approved),
-            "resumable": row.resume_state in ACTIVE and row.state == "paused",
+            "resumable": row.resume_state in (*ACTIVE, "confirming")
+            and row.state == "paused",
         }
         return result
 
@@ -198,7 +232,7 @@ async def act(
     r = await Execution(db).get(run_id)
     if not r or r.project != project:
         raise Conflict
-    async with locked(db, r, *ACTIVE, "paused") as c:
+    async with locked(db, r, *ACTIVE, "paused", "blocked") as c:
         if not c:
             raise Conflict
         previous = await replay(c, key, fingerprint)
@@ -206,7 +240,29 @@ async def act(
             return previous
         if r.version != body.expected_version or body.head != r.head:
             raise Conflict
-        if body.action == "merge":
+        if body.action in ("resolve", "reverify", "merge") and await held(
+            c, project, r.id
+        ):
+            raise Conflict
+        if body.action == "hold":
+            if r.state not in ("blocked", "paused"):
+                raise Conflict
+            await c.execute(
+                text(
+                    "UPDATE ticket_runs SET workflow_version=workflow_version+1 WHERE id=:id"
+                ),
+                vars(r),
+            )
+        elif body.action == "reverify":
+            if r.state != "blocked" or r.reason != "drift" or not r.head:
+                raise Conflict
+            await c.execute(
+                text("""UPDATE ticket_runs SET check_floor=(SELECT coalesce(max(id),0) FROM checks)
+                WHERE id=:id"""),
+                vars(r),
+            )
+            await move(c, r, "verifying")
+        elif body.action == "merge":
             if r.state != "awaiting_merge" or not r.head:
                 raise Conflict
             github = await c.scalar(
@@ -223,7 +279,7 @@ async def act(
             if not token or not token.isascii() or not token.isprintable():
                 raise PermissionError
         elif body.action == "resolve":
-            if r.state != "paused" or r.resume not in ACTIVE:
+            if r.state != "paused" or r.resume not in (*ACTIVE, "confirming"):
                 raise Conflict
             await move(c, r, r.resume)
         elif r.state in ACTIVE:
@@ -232,6 +288,11 @@ async def act(
             )
         else:
             raise Conflict
+        await c.execute(
+            text("""INSERT INTO recovery_log(project_id,run_id,workflow_version,decision,prior_state,reason,head)
+          VALUES(:project,:id,:version,:action,:state,:reason,:head)"""),
+            {**vars(r), "action": body.action},
+        )
         receipt = await remember(c, key, fingerprint, {"accepted": True})
     if body.action == "merge":
         async with httpx.AsyncClient(

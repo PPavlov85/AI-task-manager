@@ -58,7 +58,11 @@ def run(candidate: Candidate, *, timeout: float = 10) -> Check:
 
 
 def execute(
-    identity: str, sources: dict[str, bytes], profile: Profile, timeout: float
+    identity: str,
+    sources: dict[str, bytes],
+    profile: Profile,
+    timeout: float,
+    token: str | None = None,
 ) -> Check:
     if not 0 < timeout <= 30:
         raise ValueError("timeout must be in (0, 30]")
@@ -66,7 +70,10 @@ def execute(
         "unix://"
     ):
         raise ValueError("fixture checks require a local Docker socket")
-    name = f"fixture-{uuid.uuid4().hex}"
+    token = token or uuid.uuid4().hex
+    if not re.fullmatch("[a-f0-9]{32}", token):
+        raise ValueError("invalid runner identity")
+    name = f"fixture-{token}"
     output = bytearray()
     with TemporaryDirectory(dir="/tmp") as root:
         snapshot = Path(root) / "snapshot"
@@ -92,6 +99,8 @@ def execute(
             "--rm",
             "--name",
             name,
+            "--label",
+            f"task-manager.runner={token}",
             "--pull=never",
             "--network=none",
             "--user=65534:65534",
@@ -127,11 +136,43 @@ def execute(
                 if process.poll() is None:
                     process.kill()
                     process.wait()
-                    subprocess.run(
-                        [*docker, "rm", "-f", name],
-                        env=env,
-                        check=True,
-                        timeout=10,
-                        stdout=subprocess.DEVNULL,
-                    )
+                    retire(token)
     return Check(identity, status, bytes(output), False)
+
+
+def retire(token: str) -> None:
+    """Match both the exact name and label, then remove by immutable ID."""
+    host = os.environ.get("DOCKER_HOST", "unix:///var/run/docker.sock")
+    if not host.startswith("unix://") or not re.fullmatch("[a-f0-9]{32}", token):
+        raise PermissionError
+    with TemporaryDirectory() as config:
+
+        def docker(*args: str) -> str:
+            return subprocess.check_output(
+                ["docker", "--config", config, *args],
+                text=True,
+                env={"PATH": os.defpath, "DOCKER_HOST": host},
+                stderr=subprocess.DEVNULL,
+                timeout=12,
+            ).strip()
+
+        name = f"fixture-{token}"
+        rows = docker(
+            "ps",
+            "-a",
+            "--no-trunc",
+            "--filter",
+            f"name=^/{name}$",
+            "--format",
+            '{{.ID}} {{.Names}} {{.Label "task-manager.runner"}}',
+        )
+        if not rows:
+            return
+        parts = rows.split()
+        if (
+            len(parts) != 3
+            or parts[1:] != [name, token]
+            or not re.fullmatch("[0-9a-f]{64}", parts[0])
+        ):
+            raise PermissionError
+        docker("rm", "-f", parts[0])

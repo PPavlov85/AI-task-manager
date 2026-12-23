@@ -57,6 +57,11 @@ def docker(*args: str) -> str:
 
 @pytest.fixture
 def disposable_url(monkeypatch: pytest.MonkeyPatch) -> Iterator[URL]:
+    for url, _ in isolated_database(monkeypatch):
+        yield url
+
+
+def isolated_database(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[URL, str]]:
     password = secrets.token_urlsafe(32)
     monkeypatch.setenv("POSTGRES_PASSWORD", password)
     container = docker(
@@ -110,7 +115,7 @@ def disposable_url(monkeypatch: pytest.MonkeyPatch) -> Iterator[URL]:
             time.sleep(0.5)
         else:
             pytest.fail("Disposable database did not start")
-        yield url
+        yield url, container
     finally:
         docker("rm", "-f", container)
 
@@ -1135,11 +1140,12 @@ async def replay_scenario(
 
 
 @pytest.mark.docker
-def test_publish(disposable_url: URL) -> None:
-    asyncio.run(publication_scenario(disposable_url))
+@pytest.mark.parametrize("cut", ["before_issue", "before_card", "lost"])
+def test_publish(disposable_url: URL, cut: str) -> None:
+    asyncio.run(publication_scenario(disposable_url, cut))
 
 
-async def publication_scenario(url: URL) -> None:
+async def publication_scenario(url: URL, cut: str) -> None:
     db = engine(url)
     issues: list[dict[str, Any]] = []
     items: list[dict[str, Any]] = []
@@ -1196,6 +1202,10 @@ async def publication_scenario(url: URL) -> None:
             )
         assert op not in operations
         operations.add(op)
+        if (cut == "before_issue" and query.startswith("mutation Issue")) or (
+            cut == "before_card" and query.startswith("mutation Card")
+        ):
+            raise asyncio.CancelledError
         if query.startswith("mutation Issue"):
             assert payload["repositoryId"] == "Repo"
             n = len(issues) + 1
@@ -1253,11 +1263,29 @@ async def publication_scenario(url: URL) -> None:
         ) as client:
             api = Publication(client, report)
             work = Execution(db)
+            if cut != "lost":
+                if cut == "before_card":
+                    assert not await publish(db, 1, 1, api)
+                    hidden = False
+                with pytest.raises(asyncio.CancelledError):
+                    await publish(db, 1, 1, api)
+                await db.dispose()
+                count = len(operations)
+                assert not await publish(db, 1, 1, api, observe_only=True)
+                assert not await publish(db, 1, 1, api)
+                assert len(operations) == count and not items
+                return
             assert not await publish(db, 1, 1, api)
             assert len(issues) == 1 and not items
             assert not await publish(db, 1, 1, api)
             assert len(issues) == 1
+            from task_manager.worker.recovery import resume_publication
+
+            with pytest.raises(PermissionError):
+                await resume_publication(db, 1, 1)
             hidden = False
+            assert not await publish(db, 1, 1, api, observe_only=True)
+            assert len(issues) == 1 and not items
             issues[0]["body"] += "\nHuman edit"
             assert not await publish(db, 1, 1, api)
             assert len(items) == 1
@@ -1273,6 +1301,11 @@ async def publication_scenario(url: URL) -> None:
                 partial["tickets"][0]["issue_number"] == 1
                 and not partial["tickets"][0]["published"]
             )
+            assert not await publish(db, 1, 1, api, observe_only=True)
+            assert len(items) == len(issues) == 1
+            await resume_publication(db, 1, 1)
+            with pytest.raises(PermissionError):
+                await resume_publication(db, 1, 1)
             issues[0]["body"] = "Human replaced the body"
             await db.dispose()
             assert await publish(db, 1, 1, api)
@@ -1357,13 +1390,18 @@ def test_forbidden_diff(tmp_path: Path) -> None:
 
 
 @pytest.mark.docker
+@pytest.mark.parametrize(
+    "cut", ["normal", "before_push", "after_push", "before_pr", "after_pr"]
+)
 def test_pull_submission(
-    disposable_url: URL, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    disposable_url: URL, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cut: str
 ) -> None:
-    asyncio.run(pull_scenario(disposable_url, tmp_path, monkeypatch))
+    asyncio.run(pull_scenario(disposable_url, tmp_path, monkeypatch, cut))
 
 
-async def pull_scenario(url: URL, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def pull_scenario(
+    url: URL, root: Path, monkeypatch: pytest.MonkeyPatch, cut: str
+) -> None:
     db = engine(url)
     store = Execution(db)
     path = root / ("1" * 32)
@@ -1384,6 +1422,8 @@ async def pull_scenario(url: URL, root: Path, monkeypatch: pytest.MonkeyPatch) -
     ) -> subprocess.CompletedProcess[bytes]:
         nonlocal pushes
         if "push" in args and str(remote) not in args:
+            if cut == "before_push":
+                raise asyncio.CancelledError
             pushes += 1
             assert args[-2:] == [
                 "https://github.com/octo/test.git",
@@ -1401,6 +1441,8 @@ async def pull_scenario(url: URL, root: Path, monkeypatch: pytest.MonkeyPatch) -
             )
             assert probe.stdout.startswith(b"Authorization: Basic ")
             files.git(kwargs["cwd"], "push", str(remote), args[-1])
+            if cut == "after_push":
+                raise asyncio.CancelledError
             raise subprocess.TimeoutExpired(args, 60)
         return original(args, **kwargs)
 
@@ -1424,6 +1466,8 @@ async def pull_scenario(url: URL, root: Path, monkeypatch: pytest.MonkeyPatch) -
                     )
                     == "pending"
                 )
+            if cut == "before_pr":
+                raise asyncio.CancelledError
             pulls.append(
                 {
                     "id": "PR_1",
@@ -1437,6 +1481,8 @@ async def pull_scenario(url: URL, root: Path, monkeypatch: pytest.MonkeyPatch) -
                     "headRepository": {"id": "R_test"},
                 }
             )
+            if cut == "after_pr":
+                raise asyncio.CancelledError
             raise httpx.ReadTimeout("Lost PR response")
         tip = (
             files.git(remote, "branch", "--list", branch, "--format=%(objectname)")
@@ -1501,6 +1547,21 @@ async def pull_scenario(url: URL, root: Path, monkeypatch: pytest.MonkeyPatch) -
             paused = require(await store.get(1), "paused")
             target = base
             require(await store.owner_resume(paused), "pr_pending")
+            if cut != "normal":
+                with pytest.raises(asyncio.CancelledError):
+                    await submit(db, 1, root, api)
+                await db.dispose()
+                prior = (pushes, len(pulls))
+                result = await submit(db, 1, root, api, observe_only=True)
+                if cut == "after_pr":
+                    assert result == 7
+                    require(await store.get(1), "awaiting_merge")
+                else:
+                    assert result is None
+                    require(await store.get(1), "paused")
+                await submit(db, 1, root, api, observe_only=True)
+                assert (pushes, len(pulls)) == prior
+                return
             assert await submit(db, 1, root, api) == 7
             await db.dispose()
             assert await submit(db, 1, root, api) == 7
@@ -1828,7 +1889,33 @@ async def merge_scenario(url: URL) -> None:
                     require(
                         await store.get(r.id), "blocked" if project == 10 else "merged"
                     )
+                from task_manager.adapters.postgres.merge import reserve
+
+                pending_run = await seed(12)
+                approved = require(
+                    await store.approve(pending_run, head), "awaiting_merge"
+                )
+                reserved = require(
+                    await reserve(db, approved, "PR_7", pr["headRefName"], False),
+                    "confirming",
+                )
+                await db.dispose()
+                assert await merge(db, 12, api) == reserved
+                assert await store.claim(12, base) is None
                 assert writes == [1, 2, 6, 7, 8, 11]
+                blocked = require(await store.get(10), "blocked")
+                await act(
+                    db,
+                    10,
+                    10,
+                    "restore",
+                    Decision(
+                        action="reverify", expected_version=blocked.version, head=head
+                    ),
+                )
+                refreshed = require(await store.get(10), "verifying")
+                assert refreshed.corrections == 1 and not refreshed.approval
+                assert await store.verify(refreshed, head, "accept") is None
     finally:
         await db.dispose()
 
@@ -2083,11 +2170,178 @@ async def autorun_scenario(url: URL, root: Path, patch: pytest.MonkeyPatch) -> N
             assert await c.scalar(
                 text("SELECT sum(cost_usd)=0.01 FROM provider_usage WHERE project_id=6")
             )
+        from task_manager.adapters.postgres.monitor import Decision, act
+        from task_manager.adapters.postgres.projects import Conflict
+        from task_manager.worker.recovery import archive
+
+        async with db.connect() as c:
+            ids = dict(
+                (
+                    await c.execute(
+                        text(
+                            "SELECT project_id,id FROM ticket_runs WHERE ticket_id='A'"
+                        )
+                    )
+                )
+                .tuples()
+                .all()
+            )
+            path = Path(
+                await c.scalar(
+                    text("SELECT checkout_path FROM ticket_runs WHERE id=:r"),
+                    {"r": ids[2]},
+                )
+            )
+        for project, state in [(3, "paused"), (8, "blocked")]:
+            current = require(await Execution(db).get(ids[project]), state)
+            with pytest.raises(Conflict):
+                await act(
+                    db,
+                    project,
+                    current.id,
+                    "unsafe",
+                    Decision(
+                        action="resolve",
+                        expected_version=current.version,
+                        head=current.head,
+                    ),
+                )
+            decision = Decision(
+                action="hold", expected_version=current.version, head=current.head
+            )
+            for _ in range(2):
+                await act(db, project, current.id, f"keep-{project}", decision)
+            assert (
+                require(await Execution(db).get(current.id), state).version
+                == current.version + 1
+            )
+            with pytest.raises(PermissionError):
+                await archive(db, root / "runs", current.id)
+        original = (path / "a.py").read_bytes()
+        (path / "a.py").write_text("local edits")
+        with pytest.raises(files.Conflict):
+            await archive(db, root / "runs", ids[2])
+        (path / "a.py").write_bytes(original)
+        marker = path / ".git" / "task-manager-owner"
+        saved = marker.read_text()
+        marker.write_text("foreign")
+        with pytest.raises(files.Conflict):
+            await archive(db, root / "runs", ids[2])
+        marker.write_text(saved)
+        await archive(db, root / "runs", ids[2])
+        assert (
+            not path.exists()
+            and (root / "archive" / path.name / "checkout" / "a.py").read_bytes()
+            == original
+        )
         assert unknown and pending
         await reconcile_charge(db, unknown, Decimal(0))
         await reconcile_charge(db, pending, Decimal(".002"))
         with pytest.raises(ValueError):
             await reconcile_charge(db, pending, Decimal(".002"))
         assert await autorun.ready(db) == []
+    finally:
+        await db.dispose()
+
+
+@pytest.mark.docker
+def test_restore_timeline(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    for url, container in isolated_database(monkeypatch):
+        asyncio.run(restore_timeline(url, container, tmp_path))
+
+
+async def restore_timeline(url: URL, container: str, root: Path) -> None:
+    from task_manager.adapters.postgres.monitor import Decision, act, snapshot
+    from task_manager.worker.recovery import expired_jobs
+
+    db = engine(url)
+    tool = LocalTool(root)
+    try:
+        async with db.begin() as c:
+            await c.run_sync(migrate, "head")
+            await c.execute(
+                text("""
+              INSERT INTO projects(repository_id,target_branch) VALUES (10,'develop');
+              INSERT INTO plan_revisions(project_id,revision,status) VALUES (1,1,'approved');
+              INSERT INTO approvals(project_id,revision,approved) VALUES (1,1,true);
+              INSERT INTO tickets(project_id,revision,ticket_id,position,description,acceptance_criteria)
+                  VALUES (1,1,'A',1,'test','[]');
+              INSERT INTO ticket_runs(project_id,revision,ticket_id,state,base_sha,target_branch)
+                  VALUES (1,1,'A','developing',repeat('a',40),'develop');
+              INSERT INTO attempts(run_id,attempt) VALUES(1,1);
+              INSERT INTO jobs(run_id,kind) VALUES(1,'proof'),(1,'proof')
+            """)
+            )
+        queue = PostgresQueue(db, 30)
+        for written in (True, False):
+            claim = await queue.claim()
+            assert claim
+            op = await queue.dispatch(claim)
+            assert op
+            if written:
+                await tool.write(op)
+            await expired_jobs(db, tool)
+            assert await queue.renew(claim)
+            async with db.begin() as c:
+                await c.execute(
+                    text("UPDATE jobs SET lease_until=now() WHERE state='running'")
+                )
+            await expired_jobs(db, tool)
+            assert not await queue.finish(claim, op)
+        r = require(await Execution(db).get(1), "paused")
+        await act(db, 1, 1, "hold", Decision(action="hold", expected_version=r.version))
+        before = await snapshot(db, 1)
+        assert before["timeline"] and before["run"]["history"][0]["decision"] == "hold"
+        assert before["run"]["recovery_hold"]
+        dump = await asyncio.to_thread(
+            subprocess.check_output,
+            [
+                "docker",
+                "exec",
+                container,
+                "pg_dump",
+                "-U",
+                "postgres",
+                "-Fc",
+                "isolated_test",
+            ],
+            timeout=30,
+        )
+        docker("exec", container, "createdb", "-U", "postgres", "restored")
+        await asyncio.to_thread(
+            subprocess.run,
+            [
+                "docker",
+                "exec",
+                "-i",
+                container,
+                "pg_restore",
+                "-U",
+                "postgres",
+                "--exit-on-error",
+                "-d",
+                "restored",
+            ],
+            input=dump,
+            check=True,
+            timeout=30,
+        )
+        restored = engine(url.set(database="restored"))
+        try:
+            await expired_jobs(restored, tool)
+            assert await snapshot(restored, 1) == before
+            async with restored.connect() as c:
+                assert list(
+                    await c.scalars(text("SELECT state FROM jobs ORDER BY id"))
+                ) == ["done", "paused"]
+                assert list(
+                    await c.scalars(
+                        text(
+                            "SELECT state FROM external_operations ORDER BY operation_key"
+                        )
+                    )
+                ) == ["confirmed", "pending"]
+        finally:
+            await restored.dispose()
     finally:
         await db.dispose()

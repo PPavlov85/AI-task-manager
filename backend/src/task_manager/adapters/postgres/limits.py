@@ -100,6 +100,11 @@ async def reconcile_charge(db: AsyncEngine, inv: int, amount: Decimal) -> None:
             params,
         )
         await c.execute(
+            text("""INSERT INTO recovery_log(project_id,run_id,workflow_version,decision,invocation,amount)
+            SELECT project_id,run_id,workflow_version,'reconcile_charge',id,:amount FROM role_invocations WHERE id=:inv"""),
+            params,
+        )
+        await c.execute(
             text(
                 "UPDATE worker_limits SET pending=NULL,stopped=NULL WHERE project_id=:p"
             ),

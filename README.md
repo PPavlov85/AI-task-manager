@@ -500,3 +500,74 @@ resolving a paused run in Execution. Restart the worker afterward.
 Run `make quality` for the offline suite or, with the test images loaded,
 `cd backend && uv run --locked pytest -q tests/test_postgres.py tests/test_openrouter.py -k 'autorun or worker_inference'`.
 The scenario uses disposable PostgreSQL, local Git, Docker and scripted providers.
+
+### Interruption and owner recovery (P1-24)
+
+Apply `make db-migrate` with the worker stopped. Keep a single controller
+installation and a single local Docker daemon. On startup the worker takes
+the host lock, checks expired job leases against durable receipts and leaves
+live leases alone. Autorun additionally checks enrolled projects, checkout
+locks, branch and commit identity, recorded runner containers, outstanding
+GitHub writes and provider accounting. Only containers matching both a
+stored name and ownership label can be retired. A pending merge is checked
+by reading GitHub again. An open PR alone cannot confirm a merge.
+Neither a missing receipt nor an invisible GitHub effect proves that a
+request failed.
+
+In **Execution**, check the run, exact commit and evidence. **Record decision
+to keep on hold** leaves the project occupied. Use **Resolve and resume**
+only after reconciling outstanding effects. After restoring the original base
+and reviewed head, **Reverify restored commit** requires new checks and QA.
+It preserves prior evidence and the correction count. A second rejection
+remains blocked. Owner decisions include the prior version and are available
+in the monitor and `recovery_log`. A stale page cannot authorize another run.
+
+With the worker stopped, run recovery commands from `backend`. Review the
+following records in PostgreSQL first.
+
+```sql
+SELECT id,project_id,state,reason,workflow_version,checkout_path,feature_branch,
+       base_sha,approved_sha,runner_token FROM ticket_runs WHERE released_at IS NULL;
+SELECT project_id,operation_key,state FROM external_operations WHERE state <> 'confirmed';
+SELECT project_id,run_id,decision,invocation,amount,recorded_at FROM recovery_log
+ORDER BY id DESC LIMIT 50;
+```
+
+- For missing provider responses or unknown prices, follow **Accounting and recovery** above. Reconciliation records the verified amount. Resume separately.
+- For interrupted publication, check Issue markers and board membership. After startup has confirmed outstanding writes, `uv run --locked task-manager-worker --resume-publication PROJECT REVISION` queues the latest approved paused revision. Unresolved writes prevent this. Never delete operation records to force a retry.
+- For local edits, stop editors and copy the entire checkout, including Git metadata and untracked files, to a private backup outside the checkout root. Inspect `git status --ignored`, `git diff`, `git diff --cached` and `git log -1`. Preserve any new commits separately. Restore the recorded branch, exact commit and clean file contents from a trusted copy. Keep the original ownership marker. If identity cannot be verified, leave the run paused. Restart to recheck the checkout before resuming.
+- To retire a completed run use `uv run --locked task-manager-worker --archive RUN_ID`. This moves an owned clean checkout with a confirmed merge into `~/.local/share/task-manager/archive/<checkout-id>/checkout`. It refuses edited, ignored, unmarked or unfinished workspaces. Pre-migration workspaces lack a marker. Retain them for manual review. If interrupted after the move, preserve the archive and inspect both locations before taking further action.
+
+#### Backup and restore
+
+Stop the API and worker and back up the checkout and receipt directories
+alongside the database. Keep files private and encrypted off-repository.
+From the repository root with Compose PostgreSQL running, use a new filename.
+
+```sh
+umask 077
+backup="$HOME/task-manager-$(date +%Y%m%d-%H%M%S).dump"
+docker compose exec -T db pg_dump -U task_manager -Fc task_manager > "$backup"
+docker compose exec -T db pg_restore --list < "$backup" > /dev/null
+```
+
+Restore first into a new empty database. Keep automation stopped. Use the
+matching application and schema version and compare the timeline, approvals,
+active slots, outstanding operations and charges against the original.
+
+```sh
+docker compose exec -T db createdb -U task_manager task_manager_restore
+docker compose exec -T db pg_restore --exit-on-error --single-transaction -U task_manager -d task_manager_restore < "$backup"
+docker compose exec -T db psql -U task_manager -d task_manager_restore -c 'SELECT project_id,sequence,kind,created_at FROM events ORDER BY sequence DESC LIMIT 20'
+```
+
+For cutover, disconnect all clients and rename the original database to an
+unused backup name via `psql -U task_manager -d postgres`. Rename the verified
+restore to `task_manager`. Retain the original for rollback. Restore matching
+local workspaces and receipts. Check external writes and spending **since
+the backup** independently before enabling automation. A snapshot cannot
+record later requests. Never run two controllers against the same projects.
+
+Run `make quality` for interruption and restore coverage. The restore test
+dumps a disposable database, restores into another database in the test
+container and compares the timeline, holds, job receipts and pending effects.

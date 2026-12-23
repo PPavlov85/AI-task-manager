@@ -276,7 +276,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "pause" | "cancel" | "resolve" | "merge";
+            action: "pause" | "cancel" | "resolve" | "merge" | "hold" | "reverify";
             /** Expected Version */
             expected_version: number;
             /** Head */
@@ -386,6 +386,18 @@ export interface components {
             spending_cents: number;
             github?: components["schemas"]["GitHubTarget"] | null;
         };
+        /** Recovery */
+        Recovery: {
+            /** Decision */
+            decision: string;
+            /**
+             * Time
+             * Format: date-time
+             */
+            time: string;
+            /** Version */
+            version: number | null;
+        };
         /** Registration */
         Registration: {
             /**
@@ -427,6 +439,10 @@ export interface components {
         };
         /** RunView */
         RunView: {
+            /** History */
+            history: components["schemas"]["Recovery"][];
+            /** Recovery Hold */
+            recovery_hold: boolean;
             /** Id */
             id: number;
             /** Version */
