@@ -113,3 +113,27 @@ it("registers manual settings with four models, cents and CSRF", async () => {
     "qa",
   ]);
 });
+it("deletes only after confirmation and returns to new project", async () => {
+  const fetcher = mock();
+  const user = await connect();
+  expect(screen.queryByText("Delete project")).toBeNull();
+  await user.click(screen.getByText("Create project"));
+  const button = await screen.findByText("Delete project");
+  vi.stubGlobal(
+    "confirm",
+    vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true),
+  );
+  await user.click(button);
+  expect(fetcher.mock.calls.some(([, init]) => init.method === "DELETE")).toBe(
+    false,
+  );
+  await user.click(button);
+  expect(await screen.findByText("Create project")).toBeInTheDocument();
+  expect(fetcher).toHaveBeenCalledWith(
+    "/api/v1/projects/1?expected_version=1",
+    expect.objectContaining({
+      method: "DELETE",
+      headers: { "X-CSRF-Token": "csrf" },
+    }),
+  );
+});

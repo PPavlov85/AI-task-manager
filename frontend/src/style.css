@@ -434,3 +434,11 @@ footer {
     font-size: 28px;
   }
 }
+footer .deleteProject {
+  margin-right: auto;
+  color: #b42318;
+  border: 1px solid #f4b4af;
+}
+footer .deleteProject:hover {
+  background: #fff1ef;
+}

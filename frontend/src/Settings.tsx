@@ -19,6 +19,7 @@ type Props = {
   project?: Project;
   csrf: string;
   expire: () => void;
+  deleted: (id: number) => void;
   saved: (p: Project) => void;
 };
 function explain(gap: string) {
@@ -35,7 +36,13 @@ function explain(gap: string) {
     return "Grant write access to this GitHub Project.";
   return "Check repository write access and branch protection.";
 }
-export default function Settings({ project, csrf, expire, saved }: Props) {
+export default function Settings({
+  project,
+  csrf,
+  expire,
+  saved,
+  deleted,
+}: Props) {
   const gh = project?.github;
   const [repo, setRepo] = useState(gh ? gh.owner + "/" + gh.repository : "");
   const [type, setType] = useState<"user" | "organization">(
@@ -58,6 +65,42 @@ export default function Settings({ project, csrf, expire, saved }: Props) {
     [busy, setBusy] = useState(false),
     [done, setDone] = useState(false);
   const last = useRef({ payload: "", key: "" });
+  const [deleteError, setDeleteError] = useState("");
+  async function remove() {
+    if (!project) return;
+    const name = gh
+      ? gh.owner + "/" + gh.repository
+      : "repository " + project.repository_id;
+    if (
+      !window.confirm(
+        "Delete " +
+          name +
+          " from AI Task Manager? This permanently removes local chat, plans, tickets and run history. GitHub and files on disk will be unchanged.",
+      )
+    )
+      return;
+    setBusy(true);
+    setDeleteError("");
+    try {
+      await api(
+        "projects/" + project.id + "?expected_version=" + project.version,
+        {
+          method: "DELETE",
+          headers: { "X-CSRF-Token": csrf },
+        },
+      );
+      deleted(project.id);
+    } catch (err) {
+      if (err instanceof Failure && err.status === 401) return expire();
+      setDeleteError(
+        err instanceof Failure && err.status === 409
+          ? "Project changed or work is pending. Refresh Settings and check Execution before deleting."
+          : "Could not delete the project. Refresh and try again.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
   function clear() {
     setVerified(undefined);
     setError("");
@@ -304,7 +347,18 @@ export default function Settings({ project, csrf, expire, saved }: Props) {
             </small>
           </section>
           {error && verified && <p role="alert">{error}</p>}
+          {deleteError && <p role="alert">{deleteError}</p>}
           <footer>
+            {project && (
+              <button
+                type="button"
+                className="deleteProject"
+                disabled={busy}
+                onClick={remove}
+              >
+                Delete project
+              </button>
+            )}
             {done && <small role="status">Settings saved</small>}
             <button disabled={busy} className="primary">
               {busy ? "Working…" : project ? "Save settings" : "Create project"}

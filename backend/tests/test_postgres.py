@@ -737,6 +737,14 @@ async def api_scenario(url: URL) -> None:
             assert (await client.post("projects", json=body)).json() == first.json()
             assert (await client.get("projects")).json() == [edited.json()]
             await planning_scenario(client, db, path)
+            version = (await client.get("projects")).json()[0]["version"]
+            assert (
+                await client.delete(path + "?expected_version=1")
+            ).status_code == 409
+            assert (
+                await client.delete(f"{path}?expected_version={version}")
+            ).status_code == 200
+            assert (await client.get("projects")).json() == []
     finally:
         await db.dispose()
 
@@ -809,6 +817,9 @@ async def planning_scenario(
     assert approval.json()["status"] == "approved"
     queued = (await client.get(view)).json()
     assert queued["publication"] == "queued" and not queued["ready"]
+    assert (
+        await client.delete(f"{path}?expected_version={version + 1}")
+    ).status_code == 409
     assert queued["turns"] == thread["turns"]
     assert [t["ticket_id"] for t in queued["tickets"]] == ["T1", "T2"]
     job = approval.json()["job_id"]
