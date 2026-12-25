@@ -28,6 +28,7 @@ const project: Schema["Project"] = {
   github,
 };
 const draft: Schema["PlanningView"] = {
+  discussion: false,
   github,
   version: 2,
   revision: 1,
@@ -194,4 +195,17 @@ it("requires whole-plan approval and waits for every mapping", async () => {
   });
   expect(await screen.findByText("Revision ready for execution")).toBeVisible();
   expect(screen.getByText("2 of 2 published")).toBeVisible();
+});
+it("sends discussion separately from a replacement plan", async () => {
+  const { send, user } = open({ ...draft, discussion: true });
+  await user.type(
+    await screen.findByLabelText("Message Manager"),
+    "What should we test?",
+  );
+  await user.click(screen.getByText("Discuss with Manager"));
+  expect(send).toHaveBeenCalledWith(
+    "/api/v1/projects/1/discussion",
+    expect.objectContaining({ method: "POST" }),
+  );
+  expect(screen.getByText("Revision 1")).toBeVisible();
 });

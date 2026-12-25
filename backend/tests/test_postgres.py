@@ -1355,6 +1355,51 @@ async def publication_scenario(url: URL, cut: str) -> None:
                 await c.execute(text("UPDATE plan_revisions SET status='superseded'"))
             assert not await publish(db, 1, 1, api)
             assert await work.claim(1, "a" * 40) is None
+            from decimal import Decimal
+
+            from task_manager.adapters.postgres.discussion import discuss
+            from task_manager.application.context import Usage
+            from task_manager.application.planning import Message
+
+            async with db.begin() as c:
+                await c.execute(
+                    text("""
+                    UPDATE projects SET spending_cents=9;
+                    INSERT INTO plan_revisions(project_id,revision,status) VALUES(1,2,'approved');
+                    INSERT INTO approvals(project_id,revision,approved) VALUES(1,2,true);
+                    INSERT INTO tickets(project_id,revision,ticket_id,position,description,acceptance_criteria)
+                      VALUES(1,2,'A',1,'Calculator interface','["Visible buttons"]');
+                    INSERT INTO publication_jobs(project_id,revision) VALUES(1,2)
+                """)
+                )
+            assert await publish(db, 1, 2, api)
+            updated = await workspace(db, 1)
+            assert updated["tickets"][0]["issue_number"] == 3 and len(items) == 3
+            calls = []
+
+            async def answer(project: int, payload: str) -> tuple[str, Usage]:
+                calls.append(project)
+                assert "Calculator interface" in payload
+                return "Try a keypad", Usage(
+                    "manager", "test", 1, 2, Decimal(".001"), 1, 0, None
+                )
+
+            for _ in range(2):
+                await discuss(
+                    db,
+                    1,
+                    "conversation",
+                    Message(
+                        message="Improve this", expected_version=updated["version"]
+                    ),
+                    answer,
+                )
+            after = await workspace(db, 1)
+            assert calls == [1] and after["ready"] and after["revision"] == 2
+            assert (
+                after["tickets"] == updated["tickets"]
+                and after["turns"][-1]["manager"] == "Try a keypad"
+            )
     finally:
         await db.dispose()
 

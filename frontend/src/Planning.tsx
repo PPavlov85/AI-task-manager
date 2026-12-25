@@ -16,7 +16,7 @@ import "./planning.css";
 type View = Schema["PlanningView"];
 type Ticket = Schema["Ticket"];
 type Props = { project: Schema["Project"]; csrf: string; expire: () => void };
-type Action = "message" | "edit" | "approve" | "refuse";
+type Action = "discussion" | "message" | "edit" | "approve" | "refuse";
 
 export default function Planning({ project, csrf, expire }: Props) {
   const base = "projects/" + project.id;
@@ -55,9 +55,11 @@ export default function Planning({ project, csrf, expire }: Props) {
     setError("");
     const path =
       base +
-      (action === "message"
-        ? "/messages"
-        : "/plans/" + revision + (action === "edit" ? "" : "/" + action));
+      (action === "discussion"
+        ? "/discussion"
+        : action === "message"
+          ? "/messages"
+          : "/plans/" + revision + (action === "edit" ? "" : "/" + action));
     const body = JSON.stringify({ ...payload, expected_version: version });
     if (key.current.data !== path + body)
       key.current = { data: path + body, id: crypto.randomUUID() };
@@ -80,9 +82,11 @@ export default function Planning({ project, csrf, expire }: Props) {
       if (err instanceof Failure && err.status === 409) setConflict(true);
       else
         setError(
-          err instanceof Failure && err.status === 422
-            ? "Check the message, descriptions and acceptance checks. Dependencies must not form a cycle."
-            : "Could not confirm the change. Retry or reload the plan.",
+          err instanceof Failure && err.status === 503
+            ? "Manager unavailable. Check the spending limit and pending provider requests."
+            : err instanceof Failure && err.status === 422
+              ? "Check the message, descriptions and acceptance checks. Dependencies must not form a cycle."
+              : "Could not confirm the change. Retry or reload the plan.",
         );
     } finally {
       setBusy(false);
@@ -237,7 +241,9 @@ function Review({
             onSubmit={(e) => {
               e.preventDefault();
               if (!locked && !editing && message.trim())
-                act("message", { message: message.trim() });
+                act(view.discussion ? "discussion" : "message", {
+                  message: message.trim(),
+                });
             }}
           >
             <label>
@@ -251,14 +257,34 @@ function Review({
                 disabled={locked || !!editing}
               />
             </label>
-            <small>Each message creates a new draft.</small>
+            <small>
+              {view.discussion
+                ? "Ask about this project or its tickets. Chat uses OpenRouter and leaves the plan unchanged."
+                : "Offline planner · Each message creates a new draft."}
+            </small>
             <button
               className="primary"
               disabled={locked || !!editing || !message.trim()}
             >
               <Send />
-              Send message
+              {view.discussion ? "Discuss with Manager" : "Send message"}
             </button>
+            {view.discussion && (
+              <button
+                type="button"
+                disabled={locked || !!editing || !message.trim()}
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      "Replace the current plan with a new draft from these lines? This pauses pending publication.",
+                    )
+                  )
+                    act("message", { message: message.trim() });
+                }}
+              >
+                Draft replacement from lines
+              </button>
+            )}
           </form>
         </section>
         <section className="review">

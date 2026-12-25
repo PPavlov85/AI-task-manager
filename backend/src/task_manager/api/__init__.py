@@ -20,6 +20,7 @@ from starlette.middleware.base import RequestResponseEndpoint
 from task_manager.adapters.agents.planning import OfflinePlanning
 from task_manager.adapters.github import PreflightError, Target, preflight
 from task_manager.adapters.postgres import development_engine, events, monitor
+from task_manager.adapters.postgres.discussion import Discuss, discuss
 from task_manager.adapters.postgres.planning import command, read, workspace
 from task_manager.adapters.postgres.projects import Conflict, projects, save
 from task_manager.application.context import Gateway
@@ -126,6 +127,7 @@ class ReviewTicket(Ticket):
 
 
 class PlanningView(BaseModel):
+    discussion: bool = False
     version: int
     github: GitHubTarget | None
     turns: list[Turn]
@@ -141,7 +143,11 @@ def error(status: int) -> JSONResponse:
 
 
 def create_app(
-    db: AsyncEngine, owner: str, port: int = 8000, planner: Gateway | None = None
+    db: AsyncEngine,
+    owner: str,
+    port: int = 8000,
+    planner: Gateway | None = None,
+    discussion: Discuss | None = None,
 ) -> FastAPI:
     if (
         len(owner) < 32
@@ -297,7 +303,16 @@ def create_app(
 
     @app.get(base + "/planning", response_model=PlanningView)
     async def planning(project_id: ProjectId) -> dict[str, Any]:
-        return await workspace(db, project_id)
+        return {**await workspace(db, project_id), "discussion": discussion is not None}
+
+    @app.post(base + "/discussion")
+    async def conversation(project_id: ProjectId, key: Key, body: Message) -> Response:
+        if discussion is None:
+            return error(503)
+        try:
+            return JSONResponse(await discuss(db, project_id, key, body, discussion))
+        except PermissionError:
+            return error(503)
 
     @app.get(base + "/messages")
     async def thread(project_id: ProjectId) -> dict[str, Any]:

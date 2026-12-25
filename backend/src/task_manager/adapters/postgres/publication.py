@@ -123,7 +123,32 @@ async def publish_ticket(
     db: AsyncEngine, job: Job, api: Publication, t: Ticket
 ) -> None:
     safe(t.model_dump_json())
-    identity = digest(encode([job.report.repository_id, t.ticket_id]))
+    # Older deployments keyed Issues by ticket ID alone. Keep the original
+    # mapping only for the same scope, even if a later draft reuses T1.
+    legacy = digest(encode([job.report.repository_id, t.ticket_id]))
+    async with db.connect() as c:
+        prior = (
+            await c.execute(
+                text("""
+            SELECT t.description,t.acceptance_criteria,
+                ARRAY(SELECT requires FROM dependencies d WHERE d.project_id=t.project_id
+                  AND d.revision=t.revision AND d.ticket_id=t.ticket_id ORDER BY requires) dependencies
+            FROM tickets t JOIN publication_jobs j USING(project_id,revision)
+            WHERE t.project_id=:p AND t.ticket_id=:ticket AND t.revision<=:r
+              AND (t.issue_id IS NOT NULL OR j.state='paused')
+              AND EXISTS(SELECT FROM external_operations WHERE project_id=:p AND operation_key=:key)
+            ORDER BY (t.issue_id IS NULL),t.revision LIMIT 1
+        """),
+                {**job.params, "ticket": t.ticket_id, "key": "issue:" + legacy},
+            )
+        ).one_or_none()
+    identity = (
+        legacy
+        if prior
+        and (prior.description, prior.acceptance_criteria, prior.dependencies)
+        == (t.description, t.acceptance_criteria, t.dependencies)
+        else digest(encode([job.report.repository_id, t.model_dump()]))
+    )
     marker = f"<!-- ai-task-manager:ticket:{identity} -->"
     key = f"issue:{identity}"
     known = await reserve(db, job, key)
