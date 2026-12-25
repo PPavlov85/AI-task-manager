@@ -611,3 +611,7 @@ screenshots and DOM snapshots. Raw tracing stays inside the temporary
 workspace. Teardown closes the listener, worker, database pool and browser,
 then checks that the temporary repository tree, test PostgreSQL container
 and labeled check containers are gone. The next run clears the old report.
+
+### Phase 1 live acceptance (P1-26)
+
+See the [live gate evidence and local operations runbook](docs/live-acceptance.md) before enabling a private trial.
