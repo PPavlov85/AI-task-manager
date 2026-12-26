@@ -286,10 +286,10 @@ export default function Monitor({
                 )}
                 {r.reason === "no_changes" && (
                   <p role="alert">
-                    Developer returned the existing file. Check whether an
-                    earlier ticket already meets these criteria. Resolve and
-                    resume requests another Developer response and can incur a
-                    charge.
+                    Developer returned the file unchanged. No commit was made.
+                    Check whether the ticket is already complete. Resolve and
+                    resume tells the Developer to review unmet criteria and try
+                    again. This may incur a charge.
                   </p>
                 )}
                 {r.reason === "infrastructure" && (

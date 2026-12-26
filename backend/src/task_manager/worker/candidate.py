@@ -112,6 +112,12 @@ async def work(
             await c.execute(
                 text("""SELECT checkout_marker,runner_token,checkout_path,feature_branch,role_policy,required_checks,
           a.id AS attempt,w.feedback,t.selected_files,r.context_snapshot,
+          (SELECT count(*) FROM recovery_log l WHERE l.run_id=r.id
+            AND l.decision='resolve' AND l.reason='no_changes'
+            AND l.workflow_version<r.workflow_version
+            AND EXISTS (SELECT FROM role_invocations i WHERE i.run_id=r.id
+                AND i.attempt=a.attempt AND i.role='developer'
+                AND i.workflow_version<l.workflow_version)) AS unchanged_retries,
           (SELECT candidate_sha FROM attempts WHERE run_id=r.id AND attempt=1) AS prior
           FROM ticket_runs r JOIN projects p ON p.id=r.project_id
           JOIN tickets t USING(project_id,revision,ticket_id)
@@ -241,7 +247,21 @@ async def work(
     if dev:
         ctx.authorize("patch")
         extra = {"files": content, "feedback": row.feedback if r.corrections else None}
-        instruction = "Return one supplied file path and its full replacement for this ticket. An empty file may be created. If the behavior already exists, isolate the requested logic in a reusable function when that improves testability. Avoid unrelated or cosmetic edits."
+        instruction = (
+            "Return one supplied file path and its full replacement for this ticket. "
+            "An empty file may be created. Check every acceptance criterion independently. "
+            "For refactoring, preserve observable behavior while improving the requested "
+            "structure. Separate computation and validation from UI effects where relevant. "
+            "Document key decisions when requested. Avoid unrelated or cosmetic edits."
+        )
+        if row.unchanged_retries:
+            instruction += (
+                f" Previous unchanged responses on this attempt: {row.unchanged_retries}. "
+                "The previous replacement was identical to the supplied file. "
+                "Identify the specific unmet criteria before writing the replacement. "
+                "Implement the smallest substantive change that addresses them. "
+                "If all criteria are already met, do not manufacture a diff."
+            )
     else:
         ctx.authorize("diff")
         ctx.authorize("check")
