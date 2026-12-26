@@ -13,16 +13,22 @@ function mock(
   status = 200,
   detail: unknown = { repository_id: 17, board_id: "PVT_test", gaps: [] },
 ) {
+  let registered: unknown;
   const fetcher = vi.fn(async (url: string, init: RequestInit) => {
     if (url.endsWith("/session")) return Response.json({ csrf: "csrf" });
     if (url.endsWith("/preflight")) return Response.json(detail, { status });
-    if (init.method === "POST")
-      return Response.json({
+    if (url.endsWith("/planning"))
+      return Response.json({ turns: [], tickets: [], version: 1 });
+    if (init.method === "DELETE") registered = undefined;
+    if (init.method === "POST") {
+      registered = {
         ...JSON.parse(String(init.body)),
         id: 1,
         version: 1,
-      });
-    return Response.json([]);
+      };
+      return Response.json(registered);
+    }
+    return Response.json(registered ? [registered] : []);
   });
   vi.stubGlobal("fetch", fetcher);
   render(
@@ -98,8 +104,16 @@ it("registers manual settings with four models, cents and CSRF", async () => {
   await user.clear(amount);
   await user.type(amount, "0.10");
   await user.click(screen.getByText("Create project"));
-  expect(await screen.findByText("Edit project")).toBeInTheDocument();
-  const req = fetcher.mock.calls.at(-1)![1];
+  expect(
+    await screen.findByRole("heading", { name: "octo/demo" }),
+  ).toBeInTheDocument();
+  expect(screen.getByText("Manager & plan")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  const req = fetcher.mock.calls.find(
+    ([url, init]) => url.endsWith("/projects") && init.method === "POST",
+  )![1];
   expect(req.headers).toMatchObject({
     "X-CSRF-Token": "csrf",
     "Idempotency-Key": expect.any(String),
@@ -124,6 +138,7 @@ it("deletes only after confirmation and returns to new project", async () => {
   const user = await connect();
   expect(screen.queryByText("Delete project")).toBeNull();
   await user.click(screen.getByText("Create project"));
+  await user.click(await screen.findByText("Settings"));
   const button = await screen.findByText("Delete project");
   vi.stubGlobal(
     "confirm",
