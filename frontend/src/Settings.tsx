@@ -114,8 +114,14 @@ export default function Settings({
     }, 300000);
     return () => clearTimeout(timeout);
   }, [verified]);
+  const alertRef = useRef<HTMLParagraphElement>(null);
+  const [submission, setSubmission] = useState(0);
+  useEffect(() => {
+    if (error) alertRef.current?.focus();
+  }, [error, submission]);
   const eligible = verified?.gaps.length === 0;
   async function send(save: boolean) {
+    setSubmission((count) => count + 1);
     setError("");
     setDone(false);
     if (!/^[a-zA-Z0-9][a-zA-Z0-9-]*\/[\w.-]+$/.test(repo))
@@ -159,7 +165,7 @@ export default function Settings({
       if (!verified) return setError("Verify GitHub access before saving.");
       if (!/^\d+(\.\d{1,2})?$/.test(budget) || Number(budget) > 21474836.47)
         return setError(
-          "Enter a nonnegative threshold with up to two decimal places.",
+          "Enter a nonnegative spending threshold with up to two decimal places.",
         );
       if (
         Object.values(choices).some((m) => !/^([\w.-]+)\/([\w.:-]+)$/.test(m))
@@ -214,6 +220,11 @@ export default function Settings({
           ? "Update the repository connection and agent settings."
           : "Connect a GitHub repository and choose how your team works."}
       </p>
+      {error && (
+        <p role="alert" ref={alertRef} tabIndex={-1}>
+          {error}
+        </p>
+      )}
       <form
         onChange={() => setDone(false)}
         onSubmit={(e: FormEvent) => {
@@ -279,7 +290,6 @@ export default function Settings({
                 <small>Read-only GitHub check</small>
               )}
             </div>
-            {error && !verified && <p role="alert">{error}</p>}
             {verified?.gaps.length ? (
               <p className="warning">
                 {[...new Set(verified.gaps.map(explain))].join(" ")}
@@ -346,7 +356,6 @@ export default function Settings({
               A threshold of $0 allows no paid calls.
             </small>
           </section>
-          {error && verified && <p role="alert">{error}</p>}
           {deleteError && <p role="alert">{deleteError}</p>}
           <footer>
             {project && (
