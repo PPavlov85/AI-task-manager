@@ -2188,10 +2188,14 @@ async def autorun_scenario(url: URL, root: Path, patch: pytest.MonkeyPatch) -> N
     def clone(path: Path, url: str, token: SecretStr, r: Run, branch: str) -> None:
         files.clone(repo, path, r.base, branch)
 
+    retries: list[str] = []
+
     async def model(ctx: Context) -> tuple[Usage, Contract]:
         data = json.loads(ctx.payload)
         name = json.loads(data["ticket"])["description"]
         calls.append((name, ctx.role))
+        if name == "5A":
+            retries.append(ctx.instructions)
         if name == "3A":
             raise asyncio.CancelledError
         output: Contract
@@ -2210,6 +2214,8 @@ async def autorun_scenario(url: URL, root: Path, patch: pytest.MonkeyPatch) -> N
                 verdict="reject" if name in ("1A", "8A") else "accept",
                 findings="reviewed",
             )
+        if name == "5A" and len(retries) == 1:
+            output = Edit(path="a.py", replacement=data["workspace"]["files"]["a.py"])
         return Usage(
             ctx.role,
             "script",
@@ -2489,6 +2495,26 @@ async def autorun_scenario(url: URL, root: Path, patch: pytest.MonkeyPatch) -> N
             resumed = await change(db, project, await edit_limits(project, True))
             assert not resumed.budget_stop
         assert set(await autorun.ready(db)) == {4, 5}
+        await autorun.turn(db, 5, root / "runs", settings)
+        await autorun.turn(db, 5, root / "runs", settings)
+        async with db.connect() as c:
+            run5 = await c.scalar(text("SELECT id FROM ticket_runs WHERE project_id=5"))
+        paused5 = require(await Execution(db).get(run5), "paused")
+        assert paused5.reason == "no_changes" and 5 not in await autorun.ready(db)
+        assert len(retries) == 1 and "Previous unchanged" not in retries[0]
+        await act(
+            db,
+            5,
+            run5,
+            "retry-unchanged",
+            Decision(action="resolve", expected_version=paused5.version, head=None),
+        )
+        await autorun.turn(db, 5, root / "runs", settings)
+        assert (
+            len(retries) == 2
+            and "Previous unchanged responses on this attempt: 1" in retries[1]
+        )
+        assert require(await Execution(db).get(run5), "verifying").corrections == 0
     finally:
         await db.dispose()
 

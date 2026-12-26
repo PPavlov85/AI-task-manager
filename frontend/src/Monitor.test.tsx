@@ -175,3 +175,26 @@ it("keeps resume disabled for a pending reconciliation and displays owner decisi
   expect(await screen.findByText("Resolve and resume")).toBeDisabled();
   expect(screen.getByText(/hold · version 5/)).toBeVisible();
 });
+
+it("explains the paid retry after an unchanged response without automatically resuming", async () => {
+  const { fetch } = setup();
+  await screen.findByText("Pause");
+  fetch.mockResolvedValueOnce(Response.json({})).mockResolvedValueOnce(
+    Response.json({
+      ...snapshot,
+      run: {
+        ...run,
+        state: "paused",
+        reason: "no_changes",
+        resumable: true,
+        head: null,
+      },
+    }),
+  );
+  await userEvent.click(screen.getByText("Pause"));
+  expect(await screen.findByText(/returned the file unchanged/)).toHaveTextContent(
+    /review unmet criteria.*incur a charge/,
+  );
+  expect(screen.getByText("Resolve and resume")).toBeEnabled();
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
