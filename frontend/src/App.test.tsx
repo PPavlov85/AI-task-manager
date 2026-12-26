@@ -158,3 +158,16 @@ it("deletes only after confirmation and returns to new project", async () => {
     }),
   );
 });
+it("checks models before project creation and clears stale results", async () => {
+  const send = mock();
+  const user = userEvent.setup();
+  const button = await screen.findByText("Test models");
+  send.mockResolvedValueOnce(
+    Response.json({ qa: "unavailable", manager: "available" }),
+  );
+  await user.click(button);
+  expect(await screen.findByText(/Unavailable for this key/)).toBeVisible();
+  expect(send.mock.calls.at(-1)?.[0]).toBe("/api/v1/models/test");
+  await user.type(screen.getAllByDisplayValue("openai/gpt-4o-mini")[0], "x");
+  expect(screen.queryByText(/Unavailable for this key/)).toBeNull();
+});

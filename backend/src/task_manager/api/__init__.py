@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.middleware.base import RequestResponseEndpoint
 
+from task_manager.adapters.agents.catalog import check_models
 from task_manager.adapters.agents.planning import OfflinePlanning
 from task_manager.adapters.github import PreflightError, Target, preflight
 from task_manager.adapters.github.ticket_updates import IssueChanged
@@ -163,6 +164,7 @@ def create_app(
     port: int = 8000,
     planner: Gateway | None = None,
     discussion: Discuss | None = None,
+    model_key: SecretStr | None = None,
 ) -> FastAPI:
     if (
         len(owner) < 32
@@ -281,6 +283,13 @@ def create_app(
         ):
             return None
         return result.repository_id
+
+    @app.post(PREFIX + "/models/test")
+    async def test_models(models: Models) -> dict[str, str]:
+        return await check_models(
+            models.model_dump(),
+            model_key or SecretStr(os.environ.get("OPENROUTER_API_KEY", "")),
+        )
 
     @app.get(PREFIX + "/projects", response_model=list[Project])
     async def listing() -> list[dict[str, Any]]:

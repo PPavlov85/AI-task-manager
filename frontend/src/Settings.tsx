@@ -1,3 +1,4 @@
+import { modelResults, testModels } from "./modelChecks";
 import { useState, useEffect, useRef, type FormEvent } from "react";
 import {
   Check,
@@ -11,7 +12,7 @@ const roles = ["manager", "architect", "developer", "qa"] as const;
 const models = [
   "openai/gpt-4o-mini",
   "anthropic/claude-3.5-haiku",
-  "google/gemini-2.5-flash",
+  "google/gemini-2.5-flash-lite",
   "deepseek/deepseek-chat",
 ];
 type Project = Schema["Project"];
@@ -59,6 +60,32 @@ export default function Settings({
     developer: project?.models.developer ?? models[0],
     qa: project?.models.qa ?? models[2],
   });
+  const [results, setResults] = useState<Record<string, string>>({});
+  const [testing, setTesting] = useState(false);
+  async function checkChoices() {
+    setTesting(true);
+    setResults({});
+    try {
+      const invalid = roles.filter(
+        (role) =>
+          !/^[a-zA-Z0-9][a-zA-Z0-9._-]*\/[a-zA-Z0-9][a-zA-Z0-9._-]*(:[a-zA-Z0-9_-]+)?$/.test(
+            choices[role],
+          ) || choices[role].length > 160,
+      );
+      if (invalid.length) {
+        setResults(
+          Object.fromEntries(invalid.map((role) => [role, "invalid"])),
+        );
+        return;
+      }
+      setResults(await testModels(choices, csrf));
+    } catch (err) {
+      if (err instanceof Failure && err.status === 401) return expire();
+      setResults({ error: problem(err) });
+    } finally {
+      setTesting(false);
+    }
+  }
   const [auto, setAuto] = useState(project?.merge_mode === "automatic");
   const [verified, setVerified] = useState<Schema["Verified"]>();
   const [error, setError] = useState(""),
@@ -233,7 +260,7 @@ export default function Settings({
         }}
         noValidate
       >
-        <fieldset disabled={busy}>
+        <fieldset disabled={busy || testing}>
           <section>
             <h2>
               <GitBranch />
@@ -308,10 +335,24 @@ export default function Settings({
                   <input
                     list="models"
                     value={choices[role]}
-                    onChange={(e) =>
-                      setChoices({ ...choices, [role]: e.target.value })
-                    }
+                    onChange={(e) => {
+                      setResults({});
+                      setChoices({ ...choices, [role]: e.target.value });
+                    }}
                   />
+                  {results[role] && (
+                    <small
+                      role="status"
+                      style={{
+                        color:
+                          results[role] === "available" ? "#087553" : "#b42318",
+                      }}
+                    >
+                      {results[role] === "invalid"
+                        ? "Enter a valid provider/model ID."
+                        : modelResults[results[role]]}
+                    </small>
+                  )}
                 </label>
               ))}
             </div>
@@ -320,7 +361,16 @@ export default function Settings({
                 <option value={m} key={m} />
               ))}
             </datalist>
-            <small>Select a model or enter an OpenRouter model ID.</small>
+            <div className="verify">
+              <button type="button" onClick={checkChoices}>
+                {testing ? "Testing…" : "Test models"}
+              </button>
+              <small>
+                Checks OpenRouter availability and capabilities for these IDs
+                without a paid request.
+              </small>
+            </div>
+            {results.error && <p role="alert">{results.error}</p>}
           </section>
           <section>
             <h2>

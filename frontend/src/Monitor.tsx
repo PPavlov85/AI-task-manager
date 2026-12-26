@@ -1,3 +1,4 @@
+import { modelResults, testModels } from "./modelChecks";
 import { useEffect, useRef, useState } from "react";
 import { api, Failure, type Schema } from "./api";
 import "./monitor.css";
@@ -6,6 +7,23 @@ type Snapshot = Schema["Monitor"];
 type Action = Schema["Decision"]["action"];
 const label = (s: string) => s.replaceAll("_", " ");
 const cost = (n?: string | null) => (n == null ? "Unknown cost" : "$" + n);
+
+const failures: Record<string, string> = {
+  http_400:
+    "OpenRouter rejected the request (400). Check the model parameters.",
+  http_401:
+    "OpenRouter rejected the API key (401). Check the server credential.",
+  http_402:
+    "OpenRouter reported insufficient credit (402). Check the key limit and balance.",
+  http_403: "OpenRouter denied access (403). Check provider permissions.",
+  http_404:
+    "OpenRouter found no matching endpoint (404). Verify model availability and routing restrictions.",
+  http_429: "OpenRouter rate limited this request (429). Wait before retrying.",
+  timeout: "OpenRouter timed out.",
+  invalid_response: "The model reply failed validation.",
+  connection: "The worker lost its connection to OpenRouter.",
+  unpriced: "OpenRouter returned a reply without a confirmed cost.",
+};
 
 export default function Monitor({
   openManager,
@@ -88,6 +106,36 @@ export default function Monitor({
     };
   }, [path]);
   const r = data?.run;
+  const requestInfo = r?.pending_request;
+  const [availability, setAvailability] = useState("");
+  useEffect(() => {
+    setAvailability("");
+    if (!requestInfo) return;
+    const controller = new AbortController();
+    const role = requestInfo.role;
+    void testModels(
+      { ...project.models, [role]: requestInfo.model } as Schema["Models"],
+      csrf,
+      controller.signal,
+    )
+      .then((result) => {
+        if (!controller.signal.aborted)
+          setAvailability(
+            modelResults[result[role]] ?? modelResults.catalog_error,
+          );
+      })
+      .catch(() => {
+        if (!controller.signal.aborted)
+          setAvailability(modelResults.catalog_error);
+      });
+    return () => controller.abort();
+  }, [
+    requestInfo?.invocation,
+    requestInfo?.role,
+    requestInfo?.model,
+    csrf,
+    project.models,
+  ]);
   const repo =
     project.github &&
     "https://github.com/" +
@@ -187,6 +235,63 @@ export default function Monitor({
                   )[r.state] ??
                   "No active role"}
                 {r.reason && <p>Reason · {label(r.reason)}</p>}
+                {requestInfo && (
+                  <div role="alert">
+                    <strong>
+                      {requestInfo.role.toUpperCase()} · {requestInfo.model}
+                    </strong>
+                    <p>
+                      {failures[requestInfo.failure ?? ""] ??
+                        (requestInfo.failure?.startsWith("http_")
+                          ? "OpenRouter returned HTTP " +
+                            requestInfo.failure.slice(5)
+                          : "The worker could not confirm the provider response. The original cause is unknown.")}
+                    </p>
+                    <p>Current model check · {availability || "Checking…"}</p>
+                    <p>
+                      Request #{requestInfo.invocation} ·{" "}
+                      {new Date(requestInfo.created).toLocaleString()}
+                    </p>
+                    <ol>
+                      <li>
+                        Find this model and time in{" "}
+                        <a
+                          href="https://openrouter.ai/activity"
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          OpenRouter activity
+                        </a>{" "}
+                        and verify the charge.
+                      </li>
+                      <li>
+                        Have the worker operator reconcile invocation{" "}
+                        {requestInfo.invocation} with the verified USD amount.
+                        Use zero only for a confirmed zero charge.
+                      </li>
+                      <li>
+                        Check Settings → Test models. This attempt uses a saved
+                        model selection. An unavailable model requires updating
+                        the worker policy and starting a fresh attempt with a
+                        supported model.
+                      </li>
+                    </ol>
+                  </div>
+                )}
+                {r.reason === "budget" && (
+                  <p role="alert">
+                    Check project spending and worker request, tool and time
+                    limits. Have the worker operator clear the budget stop after
+                    reviewing usage.
+                  </p>
+                )}
+                {r.reason === "infrastructure" && (
+                  <p role="alert">
+                    Check worker connectivity, GitHub access, Docker and
+                    checkout permissions. Verify any external changes before
+                    resuming.
+                  </p>
+                )}
                 {r.reason === "correction_exhausted" && (
                   <p role="alert">
                     Second rejection. Owner review required. No further
@@ -230,12 +335,14 @@ export default function Monitor({
                       : "Pending owner approval"}
                   </p>
                 )}
-                {r.recovery_hold && ["paused", "blocked"].includes(r.state) && (
-                  <p role="alert">
-                    Recovery pending. Check worker activity, charges and limits
-                    before resuming.
-                  </p>
-                )}
+                {!requestInfo &&
+                  r.recovery_hold &&
+                  ["paused", "blocked"].includes(r.state) && (
+                    <p role="alert">
+                      Recovery pending. Check worker activity, charges and
+                      limits before resuming.
+                    </p>
+                  )}
                 {r.reason === "checkout" && (
                   <p>
                     Preserve local edits and restore the recorded checkout
