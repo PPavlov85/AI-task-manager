@@ -32,7 +32,7 @@ const managerErrors: Record<string, string> = {
     "OpenRouter returned an unexpected response. Check activity before trying again.",
   provider_empty: "OpenRouter returned an empty reply. Try a shorter question.",
   reply_filtered:
-    "The reply was withheld because it may contain a credential. Ask for a reply without credentials.",
+    "The Manager’s reply may contain a credential. This exchange wasn’t saved. Resend your message and ask the Manager to omit keys and passwords.",
   key_check:
     "Could not verify the OpenRouter key. Check connectivity and try again.",
   openrouter_400:
