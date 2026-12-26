@@ -31,6 +31,7 @@ REASONS = frozenset(
         "correction_exhausted",
         "drift",
         "infrastructure",
+        "no_changes",
         "cancelled",
         "uncertain",
         "worker_paused",
