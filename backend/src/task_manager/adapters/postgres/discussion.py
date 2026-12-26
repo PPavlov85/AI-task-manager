@@ -1,6 +1,9 @@
 """A discussion appends a conversation turn without changing ticket approval."""
 
+import asyncio
 import json
+import logging
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -25,7 +28,11 @@ async def discuss(
     async with db.begin() as c:
         previous = await replay(c, key, fp)
         if previous is not None:
+            if previous.get("failure"):
+                raise DiscussionDenied(previous["failure"])
             if previous.get("pending"):
+                if previous.get("expires", 0) < time.time():
+                    raise DiscussionDenied("manager_interrupted")
                 raise DiscussionDenied("manager_pending")
             return previous
         if view["version"] != body.expected_version or not await c.scalar(
@@ -33,12 +40,15 @@ async def discuss(
             params,
         ):
             raise Conflict
-        if await c.scalar(
+        pending = await c.scalar(
             text(
-                """SELECT EXISTS(SELECT FROM project_requests WHERE result->>'discussion'=CAST(:p AS text) AND result->>'pending'='true')"""
+                """SELECT result FROM project_requests WHERE result->>'discussion'=CAST(:p AS text) AND result->>'pending'='true' LIMIT 1"""
             ),
             {"p": str(project)},
-        ):
+        )
+        if pending:
+            if pending.get("expires", 0) < time.time():
+                raise DiscussionDenied("manager_interrupted")
             raise DiscussionDenied("manager_pending")
         # Screen conversation content separately from verified GitHub identifiers.
         conversation = {
@@ -62,27 +72,85 @@ async def discuss(
             params,
         ):
             raise DiscussionDenied("project_budget")
-        await remember(c, key, fp, {"discussion": project, "pending": True})
+        await remember(
+            c,
+            key,
+            fp,
+            {"discussion": project, "pending": True, "expires": time.time() + 150},
+        )
+    failure = "provider_unconfirmed"
     try:
-        answer, u = await reply(project, payload)
-    except DiscussionDenied:
-        async with db.begin() as c:
-            await c.execute(
-                text(
-                    "DELETE FROM project_requests WHERE request_key=:k AND digest=:fp"
-                ),
-                {"k": key, "fp": fp},
-            )
+        async with asyncio.timeout(120):
+            answer, u = await reply(project, payload)
+        failure = "manager_save"
+        return await save_reply(db, params, view, body, answer, u)
+    except Conflict:
         raise
-    except httpx.HTTPError as exc:
-        raise DiscussionDenied("provider_unconfirmed") from exc
+    except DiscussionDenied as exc:
+        failure = str(exc)
+    except httpx.HTTPStatusError as exc:
+        failure = f"openrouter_{exc.response.status_code}"
+    except (TimeoutError, httpx.TimeoutException):
+        failure = "provider_timeout"
+    except (KeyError, TypeError, IndexError, ValueError):
+        if failure != "manager_save":
+            failure = "provider_invalid"
+    except Exception:  # noqa: BLE001 - record the failed stage without exposing provider data
+        logging.getLogger(__name__).warning("Manager request failed at %s", failure)
+    async with db.begin() as c:
+        await c.execute(
+            text("""UPDATE project_requests SET result=CAST(:error AS jsonb)
+            WHERE request_key=:k AND digest=:fp AND result->>'pending'='true'"""),
+            {
+                "error": encode({"discussion": project, "failure": failure}),
+                "k": key,
+                "fp": fp,
+            },
+        )
+    raise DiscussionDenied(failure)
+
+
+async def recover(db: AsyncEngine, project: int) -> None:
+    async with db.begin() as c:
+        if not await c.scalar(
+            text("""UPDATE project_requests SET result=
+            (result - 'pending') || '{"failure":"manager_abandoned"}'::jsonb
+            WHERE result->>'discussion'=CAST(:project AS text)
+              AND result->>'pending'='true'
+              AND coalesce((result->>'expires')::double precision,0)<:now
+            RETURNING request_key"""),
+            {"project": str(project), "now": time.time()},
+        ):
+            raise Conflict
+
+
+async def save_reply(
+    db: AsyncEngine,
+    params: dict[str, Any],
+    view: dict[str, Any],
+    body: Message,
+    answer: str,
+    u: Usage,
+) -> dict[str, Any]:
+    failure = None
+    if u.cost_usd is None:
+        failure = "cost_unknown"
+    elif not isinstance(answer, str) or not answer.strip():
+        failure = "provider_empty"
+    else:
+        try:
+            safe(answer)
+        except ValueError:
+            failure = "reply_filtered"
     async with db.begin() as c:
         await c.execute(
             text("""INSERT INTO provider_usage(project_id,revision,role,model,input_tokens,output_tokens,cost_usd,elapsed_ms,retries,request_id)
         VALUES(:p,:r,:role,:model,:input_tokens,:output_tokens,:cost_usd,:elapsed_ms,:retries,:request_id)"""),
             {**params, **vars(u), "r": view["revision"]},
         )
-        if u.cost_usd is not None:
+        if failure:
+            result: dict[str, Any] = {"discussion": params["p"], "failure": failure}
+        else:
             version = await c.scalar(
                 text(
                     "UPDATE projects SET version=version+1 WHERE id=:p AND version=:v RETURNING version"
@@ -94,16 +162,16 @@ async def discuss(
                 await c.execute(
                     text("""INSERT INTO manager_threads(project_id,turns) VALUES(:p,CAST(:turn AS jsonb))
                 ON CONFLICT(project_id) DO UPDATE SET turns=manager_threads.turns || excluded.turns"""),
-                    {**params, "turn": encode([encode([body.message, safe(answer)])])},
+                    {**params, "turn": encode([encode([body.message, answer])])},
                 )
-            await c.execute(
-                text(
-                    "UPDATE project_requests SET result=CAST(:data AS jsonb) WHERE request_key=:k"
-                ),
-                {**params, "data": json.dumps(result)},
-            )
-    if u.cost_usd is None:
-        raise DiscussionDenied("cost_unknown")
-    if not version:
+        await c.execute(
+            text(
+                "UPDATE project_requests SET result=CAST(:data AS jsonb) WHERE request_key=:k"
+            ),
+            {**params, "data": json.dumps(result)},
+        )
+    if failure:
+        raise DiscussionDenied(failure)
+    if not result["version"]:
         raise Conflict
     return result

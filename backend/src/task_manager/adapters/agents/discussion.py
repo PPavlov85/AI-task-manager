@@ -32,9 +32,16 @@ class Manager:
             trust_env=False,
             timeout=45,
         ) as client:
-            info = (await client.get("key")).raise_for_status().json()["data"]
+            try:
+                info = (await client.get("key")).raise_for_status().json()["data"]
+            except httpx.HTTPStatusError:
+                raise
+            except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+                raise DiscussionDenied("key_check") from exc
             if (
-                info.get("limit_reset") is not None
+                info.get("limit_remaining") is None
+                or info.get("limit") is None
+                or info.get("limit_reset") is not None
                 or not 0
                 < Decimal(str(info["limit_remaining"]))
                 <= Decimal(str(info["limit"]))
@@ -62,6 +69,11 @@ class Manager:
                 },
             )
             data = response.raise_for_status().json()
+            if data.get("error"):
+                code = data["error"].get("code")
+                if isinstance(code, int) and 400 <= code <= 599:
+                    raise DiscussionDenied(f"openrouter_{code}")
+                raise DiscussionDenied("provider_invalid")
             stats = data["usage"]
             cost = stats.get("cost")
             amount = (

@@ -1395,6 +1395,18 @@ async def publication_scenario(url: URL, cut: str) -> None:
                     "manager", "test", 1, 2, Decimal(".001"), 1, 0, None
                 )
 
+            async def rejected(project: int, payload: str) -> tuple[str, Usage]:
+                raise httpx.ReadTimeout("private-marker")
+
+            for _ in range(2):
+                with pytest.raises(PermissionError, match="provider_timeout"):
+                    await discuss(
+                        db,
+                        1,
+                        "failed-turn",
+                        Message(message="Try", expected_version=updated["version"]),
+                        rejected,
+                    )
             for _ in range(2):
                 await discuss(
                     db,
