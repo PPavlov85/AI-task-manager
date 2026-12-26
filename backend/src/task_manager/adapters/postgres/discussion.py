@@ -11,10 +11,21 @@ import httpx
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from task_manager.adapters.postgres.architecture import (
+    completed,
+    guard_draft,
+    validate_proposal,
+)
 from task_manager.adapters.postgres.planning import draft, workspace
 from task_manager.adapters.postgres.projects import Conflict, remember, replay
+from task_manager.application.architecture import Clarification
 from task_manager.application.context import MAX_BYTES, Usage, digest, encode, safe
-from task_manager.application.planning import DiscussionDenied, Edit, Message, Version
+from task_manager.application.planning import (
+    DiscussionDenied,
+    Generation,
+    Message,
+    Version,
+)
 
 Discuss = Callable[[int, str], Awaitable[tuple[str, Usage]]]
 
@@ -58,8 +69,24 @@ async def discuss(
         # Screen conversation content separately from verified GitHub identifiers.
         if generate and not view["turns"]:
             raise DiscussionDenied("conversation_empty")
+        role = "architect" if generate else "manager"
+        view["completed"] = await completed(c, project)
+        if generate:
+            try:
+                await guard_draft(c, project)
+            except Conflict as exc:
+                raise DiscussionDenied("architect_busy") from exc
+            if isinstance(body, Generation) and body.keep_tickets:
+                if not view["ready"] or len(view["completed"]) == len(view["tickets"]):
+                    raise DiscussionDenied("architect_empty")
+                view["keep_tickets"] = True
         conversation = {
+            "completed": view.get("completed", []),
+            "allowed_files": view["files"] or [],
+            "target_branch": view["target_branch"],
+            "repository_id": view["repository_id"],
             "generate_plan": generate,
+            "keep_tickets": view.get("keep_tickets", False),
             "pending_question": "Choose calculator interface using the chat buttons: browser (HTML, CSS, JS) or desktop (Python Tkinter)."
             if view.get("needs_interface")
             else None,
@@ -72,7 +99,18 @@ async def discuss(
             if isinstance(body, Message)
             else "Generate the agreed plan.",
         }
+        if conversation["history"]:
+            while (
+                len(encode(conversation).encode()) > MAX_BYTES - 1024
+                and len(conversation["history"]) > 1
+            ):
+                conversation["history"].pop(0)
         safe(encode(conversation))
+        model = view["models"].get(role)
+        if generate and not model:
+            raise DiscussionDenied("architect_model")
+        if model:
+            conversation["planning_model"] = model
         payload = encode(
             {**conversation, "github": view["github"], "board_id": view["board_id"]}
         )
@@ -146,6 +184,8 @@ async def save_reply(
     u: Usage,
 ) -> dict[str, Any]:
     plan = None
+    architecture = None
+    question = None
     failure = None
     if u.cost_usd is None:
         failure = "cost_unknown"
@@ -158,14 +198,29 @@ async def save_reply(
             failure = "reply_filtered"
     if not failure and not isinstance(body, Message):
         try:
-            plan = Edit(
-                expected_version=body.expected_version,
-                tickets=json.loads(answer)["tickets"],
-            )
-            if any(
-                ticket.ticket_id != f"T{i}" for i, ticket in enumerate(plan.tickets, 1)
-            ):
+            if u.role != "architect":
                 raise ValueError
+            response = json.loads(answer)
+            if isinstance(response, dict) and "question" in response:
+                question = Clarification.model_validate(response).question
+            else:
+                if view.get("keep_tickets"):
+                    if set(response) != {"architecture"}:
+                        raise ValueError
+                    response["tickets"] = [
+                        {
+                            field: t[field]
+                            for field in (
+                                "ticket_id",
+                                "description",
+                                "dependencies",
+                                "acceptance_criteria",
+                            )
+                        }
+                        for t in view["tickets"]
+                        if t["ticket_id"] not in view["completed"]
+                    ]
+                architecture, plan = validate_proposal(response, view)
         except (ValueError, KeyError, TypeError):
             failure = "plan_invalid"
     async with db.begin() as c:
@@ -174,6 +229,16 @@ async def save_reply(
         VALUES(:p,:r,:role,:model,:input_tokens,:output_tokens,:cost_usd,:elapsed_ms,:retries,:request_id)"""),
             {**params, **vars(u), "r": view["revision"]},
         )
+        if not failure and plan:
+            await c.execute(
+                text("SELECT id FROM projects WHERE id=:p FOR UPDATE"), params
+            )
+            try:
+                await guard_draft(c, params["p"])
+                if await completed(c, params["p"]) != view["completed"]:
+                    failure = "architect_changed"
+            except Conflict:
+                failure = "architect_changed"
         if failure:
             result: dict[str, Any] = {"discussion": params["p"], "failure": failure}
         else:
@@ -184,15 +249,42 @@ async def save_reply(
                 params,
             )
             result = {"version": version}
-            if version and plan:
+            if version and plan and architecture:
+                await guard_draft(c, params["p"], retire=True)
                 revision = (view["revision"] or 0) + 1
                 await draft(c, params["p"], revision, plan.tickets)
+                await c.execute(
+                    text("""UPDATE plan_revisions SET architecture=CAST(:design AS jsonb)
+                    WHERE project_id=:p AND revision=:rev"""),
+                    {
+                        "p": params["p"],
+                        "rev": revision,
+                        "design": architecture.model_dump_json(),
+                    },
+                )
                 result["revision"] = revision
-            elif version and isinstance(body, Message):
+            elif version and (isinstance(body, Message) or question):
                 await c.execute(
                     text("""INSERT INTO manager_threads(project_id,turns) VALUES(:p,CAST(:turn AS jsonb))
                 ON CONFLICT(project_id) DO UPDATE SET turns=manager_threads.turns || excluded.turns"""),
-                    {**params, "turn": encode([encode([body.message, answer])])},
+                    {
+                        **params,
+                        "turn": encode(
+                            [
+                                encode(
+                                    [body.message, answer]
+                                    if isinstance(body, Message)
+                                    else [
+                                        "Design remaining tickets"
+                                        if view.get("keep_tickets")
+                                        else "Generate plan from conversation",
+                                        "The Architect needs your input. "
+                                        + str(question),
+                                    ]
+                                )
+                            ]
+                        ),
+                    },
                 )
         await c.execute(
             text(

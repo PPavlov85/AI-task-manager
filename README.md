@@ -615,3 +615,35 @@ and labeled check containers are gone. The next run clears the old report.
 ### Phase 1 live acceptance (P1-26)
 
 See the [live gate evidence and local operations runbook](docs/live-acceptance.md) before enabling a private trial.
+
+### Architect planning for connected projects
+
+In **Settings**, use **Test models** to verify the Manager and Architect choices.
+The connected conversation uses the saved Manager model. **Generate plan from conversation**
+uses the saved Architect model and the Manager conversation as the brief. For a published
+plan, **Design remaining tickets** keeps ticket IDs, text, acceptance criteria and
+dependencies fixed. Both actions can incur one provider charge each. The app checks
+provider credit and the Architect's JSON support first.
+
+The Architect receives the current tickets, completed IDs, recent conversation and
+screened excerpts of selected root files from a single GitHub commit. The input
+is bounded to 16 KiB. Older turns may be dropped to fit. A clarification appears
+in Manager chat. Answer it, then repeat the planning action. Questions and invalid
+proposals leave the existing plan intact.
+
+Review the architecture, paths, operations and named checks in the draft.
+Creating a valid replacement draft retires a paused unchanged attempt with no
+candidate, retaining its history. Approval authorizes the reviewed file and check
+lists for an enrolled worker. Start execution explicitly after publication.
+An Architect model cannot supply shell commands to the runner. The current worker
+edits one root file per ticket. Split larger changes into dependent tickets.
+Unsupported frameworks or package installation require additional trusted runner
+profiles.
+
+For the calculator service, the Node profiles use a pinned image. Preload it
+with the image pull in `make quality` before starting the worker.
+`calculator.api` exercises a standalone server.js on loopback port 3000 with
+POST /api/sum, numeric JSON fields a and b, a sum result and HTTP 400 for bad input.
+`calculator.integration` additionally checks GET / and runs the inline index.html
+click handler against that server with a small DOM test double. It does not test
+browser rendering. The container runs without external networking.

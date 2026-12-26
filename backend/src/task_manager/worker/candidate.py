@@ -112,6 +112,8 @@ async def work(
             await c.execute(
                 text("""SELECT checkout_marker,runner_token,checkout_path,feature_branch,role_policy,required_checks,
           a.id AS attempt,w.feedback,t.selected_files,r.context_snapshot,
+          (SELECT v.architecture->'work'->t.ticket_id FROM plan_revisions v
+            WHERE v.project_id=t.project_id AND v.revision=t.revision) AS design,
           (SELECT count(*) FROM recovery_log l WHERE l.run_id=r.id
             AND l.decision='resolve' AND l.reason='no_changes'
             AND l.workflow_version<r.workflow_version
@@ -130,11 +132,15 @@ async def work(
             raise PermissionError
         marker = row.checkout_marker
         names = frozenset(row.role_policy["files"])
+        if row.design:
+            names = names.intersection([row.design["path"]])
         if (
             not names
             or len(names) > 64
             or not all(files.permitted(n) for n in names)
-            or set(row.required_checks) != set(row.role_policy["checks"])
+            or set(row.required_checks)
+            != ({row.design["check"]} if row.design else set(row.role_policy["checks"]))
+            or not set(row.required_checks).issubset(row.role_policy["checks"])
         ):
             raise PermissionError
         if row.selected_files:
@@ -185,9 +191,22 @@ async def work(
     docs: dict[str, files.Document | None] = {}
     for name in names:
         try:
+            if (
+                dev
+                and row.design
+                and row.design["operation"] == "create"
+                and not r.corrections
+                and (path / name).exists()
+            ):
+                raise PermissionError
             docs[name] = await local(files.read, path, name)
         except FileNotFoundError:
-            if not dev or name not in row.role_policy.get("create", []) or "/" in name:
+            if (
+                (row.design and row.design["operation"] != "create")
+                or not dev
+                or name not in row.role_policy.get("create", [])
+                or "/" in name
+            ):
                 raise
             docs[name] = None
     content = {n: d.text if d else "" for n, d in docs.items()}
@@ -206,7 +225,14 @@ async def work(
                     {**vars(r), "token": runner},
                 ):
                     return
-            result = await local(check, path, r.head, names, profile, timeout, runner)
+            check_names = names
+            if profile == "calculator.integration":
+                if "server.js" not in row.role_policy["files"]:
+                    raise PermissionError
+                check_names = names.union(["server.js"])
+            result = await local(
+                check, path, r.head, check_names, profile, timeout, runner
+            )
             result.require_candidate(r.head)
             async with locked(db, r, r.state) as c:
                 if not c or not await c.scalar(

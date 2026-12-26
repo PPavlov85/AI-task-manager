@@ -243,3 +243,53 @@ it("answers a setup question without starting execution", async () => {
     expect.objectContaining({ method: "POST" }),
   );
 });
+
+it("binds architecture, file permissions and checks to the plan review", async () => {
+  const { user } = open({
+    ...draft,
+    discussion: true,
+    architecture: {
+      summary: "Built-in Node HTTP server",
+      work: {
+        T2: {
+          operation: "create",
+          path: "server.js",
+          check: "calculator.api",
+          instructions: "POST /api/sum",
+        },
+      },
+    },
+  });
+  expect(await screen.findByText("Built-in Node HTTP server")).toBeVisible();
+  expect(screen.getByText("server.js")).toBeVisible();
+  expect(screen.getByText(/Required check · calculator.api/)).toBeVisible();
+  expect(screen.getByText("Completed in an earlier revision")).toBeVisible();
+  const button = screen.getByText("Approve entire revision 1");
+  expect(button).toBeDisabled();
+  await user.click(
+    screen.getByLabelText(/I reviewed all tickets, files and checks/),
+  );
+  expect(button).toBeEnabled();
+});
+
+it("can design published tickets without regenerating requirements", async () => {
+  vi.stubGlobal(
+    "confirm",
+    vi.fn(() => true),
+  );
+  const { user, send } = open({
+    ...draft,
+    discussion: true,
+    status: "approved",
+    ready: true,
+    publication: "done",
+    tickets: draft.tickets.map((t) => ({ ...t, published: true })),
+  });
+  await user.click(await screen.findByText("Design remaining tickets"));
+  expect(send).toHaveBeenCalledWith(
+    "/api/v1/projects/1/plans/generate",
+    expect.objectContaining({
+      body: JSON.stringify({ keep_tickets: true, expected_version: 2 }),
+    }),
+  );
+});

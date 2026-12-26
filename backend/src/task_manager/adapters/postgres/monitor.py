@@ -175,7 +175,15 @@ async def snapshot(db: AsyncEngine, project: int) -> dict[str, Any]:
                 "increase exhausted limits and choose Save and resume."
             )
             return result
-        if not row:
+        if not row or (
+            row.released_at is not None
+            and await c.scalar(
+                text(
+                    "SELECT stopped='awaiting_start' FROM worker_limits WHERE project_id=:p"
+                ),
+                params,
+            )
+        ):
             setup = (
                 await c.execute(
                     text("""
@@ -418,7 +426,7 @@ async def start_plan(db: AsyncEngine, project: int, revision: int) -> None:
             AND v.revision=(SELECT max(revision) FROM plan_revisions WHERE project_id=p.id)
             AND (SELECT approved FROM approvals WHERE project_id=p.id AND revision=v.revision
                  AND run_id IS NULL ORDER BY id DESC LIMIT 1) IS TRUE
-            AND NOT EXISTS(SELECT FROM ticket_runs WHERE project_id=p.id)
+            AND NOT EXISTS(SELECT FROM ticket_runs WHERE project_id=p.id AND (released_at IS NULL OR revision=v.revision))
             RETURNING w.project_id"""),
             {"p": project, "r": revision},
         ):

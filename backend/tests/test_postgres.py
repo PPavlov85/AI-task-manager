@@ -1429,7 +1429,7 @@ async def publication_scenario(url: URL, cut: str) -> None:
             async with db.begin() as c:
                 await c.execute(
                     text("""
-                    UPDATE projects SET spending_cents=9;
+                    UPDATE projects SET spending_cents=9,models='{"architect":"mock/architect"}';
                     INSERT INTO plan_revisions(project_id,revision,status) VALUES(1,2,'approved');
                     INSERT INTO approvals(project_id,revision,approved) VALUES(1,2,true);
                     INSERT INTO tickets(project_id,revision,ticket_id,position,description,acceptance_criteria)
@@ -1480,10 +1480,35 @@ async def publication_scenario(url: URL, cut: str) -> None:
 
             async def generate(project: int, payload: str) -> tuple[str, Usage]:
                 assert "Try a keypad" in payload
+                assert json.loads(payload)["planning_model"] == "mock/architect"
                 calls.append(project)
                 return (
-                    '{"tickets":[{"ticket_id":"T1","description":"Add keypad","acceptance_criteria":["Keys enter digits"],"dependencies":[]}]}',
-                    Usage("manager", "test", 1, 2, Decimal(".001"), 1, 0, None),
+                    json.dumps(
+                        {
+                            "architecture": {
+                                "summary": "Browser keypad",
+                                "work": {
+                                    "T1": {
+                                        "path": "index.html",
+                                        "operation": "create",
+                                        "check": "calculator.ui",
+                                        "instructions": "Add keys",
+                                    }
+                                },
+                            },
+                            "tickets": [
+                                {
+                                    "ticket_id": "T1",
+                                    "description": "Add keypad",
+                                    "acceptance_criteria": ["Keys enter digits"],
+                                    "dependencies": [],
+                                }
+                            ],
+                        }
+                    ),
+                    Usage(
+                        "architect", "mock/architect", 1, 1, Decimal(".001"), 1, 0, None
+                    ),
                 )
 
             for _ in range(2):
@@ -2618,5 +2643,177 @@ async def restore_timeline(url: URL, container: str, root: Path) -> None:
                 ) == ["confirmed", "pending"]
         finally:
             await restored.dispose()
+    finally:
+        await db.dispose()
+
+
+@pytest.mark.docker
+def test_architect_handoff(
+    disposable_url: URL, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asyncio.run(architect_handoff(disposable_url, tmp_path, monkeypatch))
+
+
+async def architect_handoff(url: URL, root: Path, patch: pytest.MonkeyPatch) -> None:
+    from decimal import Decimal
+
+    from task_manager.adapters.agents.planning import OfflinePlanning
+    from task_manager.adapters.postgres.discussion import discuss
+    from task_manager.adapters.postgres.monitor import snapshot, start_plan
+    from task_manager.adapters.postgres.planning import command as plan_command
+    from task_manager.application.context import Usage
+    from task_manager.application.planning import DiscussionDenied, Generation, Version
+
+    db = engine(url)
+    try:
+        async with db.begin() as c:
+            await c.run_sync(migrate, "head")
+            await c.execute(
+                text("""
+              INSERT INTO projects(repository_id,target_branch,board_id,models,role_policy,github,spending_cents)
+                VALUES(17,'develop','board','{"architect":"mock/architect","developer":"mock/dev","qa":"mock/qa"}',
+                '{"remote_models":["mock/dev","mock/qa"],"files":["index.html"],"checks":["calculator.ui"],"developer":["read","patch"],"qa":["read","diff","check"]}',
+                '{"owner":"octo","repository":"test","owner_type":"user","project_number": 1}',10);
+              INSERT INTO manager_threads VALUES(1,'["[\\"UI and API\\",\\"Add a service\\"]"]');
+              INSERT INTO worker_limits(project_id,request_limit,tool_limit,seconds_limit) VALUES(1,10,20,180);
+              INSERT INTO plan_revisions(project_id,revision,status) VALUES(1,1,'approved');
+              INSERT INTO approvals(project_id,revision,approved) VALUES(1,1,true);
+              INSERT INTO publication_jobs(project_id,revision,state) VALUES(1,1,'done');
+              INSERT INTO tickets(project_id,revision,ticket_id,position,description,acceptance_criteria,issue_id,issue_number,board_item_id,issue_node_id)
+              VALUES(1,1,'T1',1,'UI','["visible"]',1,1,'card','I_1'),(1,1,'T2',2,'API','["sum"]',2,2,'other','I_2');
+              INSERT INTO ticket_runs(project_id,revision,ticket_id,state,base_sha,target_branch,reason,released_at)
+              VALUES(1,1,'T1','merged',repeat('a',40),'develop',null,now()),(1,1,'T2','paused',repeat('b',40),'develop','no_changes',null);
+              INSERT INTO attempts(run_id,attempt) VALUES(1,1),(2,1);
+            """)
+            )
+        answer: dict[str, Any] = {"question": "Use Node?"}
+
+        async def generate(project: int, payload: str) -> tuple[str, Usage]:
+            ctx = json.loads(payload)
+            assert ctx["planning_model"] == "mock/architect" and ctx["completed"] == [
+                "T1"
+            ]
+            return json.dumps(answer), Usage(
+                "architect", "mock/architect", 1, 2, Decimal(".001"), 1, 0, None
+            )
+
+        view = await workspace(db, 1)
+        await discuss(
+            db, 1, "question", Version(expected_version=view["version"]), generate
+        )
+        view = await workspace(db, 1)
+        assert view["revision"] == 1 and "Use Node?" in view["turns"][-1]["manager"]
+        assert require(await Execution(db).get(2), "paused")
+        answer = {"tickets": []}
+        with pytest.raises(DiscussionDenied, match="plan_invalid"):
+            await discuss(
+                db, 1, "invalid", Version(expected_version=view["version"]), generate
+            )
+        answer = {
+            "architecture": {
+                "summary": "Node",
+                "work": {
+                    "T2": {
+                        "operation": "create",
+                        "path": "server.js",
+                        "instructions": "POST /api/sum",
+                        "check": "calculator.api",
+                    }
+                },
+            },
+        }
+        for _ in range(2):
+            await discuss(
+                db,
+                1,
+                "design",
+                Generation(expected_version=view["version"], keep_tickets=True),
+                generate,
+            )
+        view = await workspace(db, 1)
+        assert (
+            view["architecture"] == answer["architecture"] and view["status"] == "draft"
+        )
+        assert view["tickets"][0]["description"] == "UI"
+        assert require(await Execution(db).get(2), "cancelled")
+        async with db.connect() as c:
+            assert (
+                await c.scalar(
+                    text("select count(*) from provider_usage where role='architect'")
+                )
+                == 3
+            )
+            assert await c.scalar(
+                text("select role_policy->'files' from projects")
+            ) == ["index.html"]
+        await plan_command(
+            db,
+            OfflinePlanning(),
+            1,
+            "approve",
+            "approve",
+            2,
+            Version(expected_version=view["version"]),
+        )
+        async with db.begin() as c:
+            assert await c.scalar(
+                text("select role_policy->'create' from projects")
+            ) == ["server.js"]
+            await c.execute(
+                text("""
+                UPDATE publication_jobs SET state='done' WHERE revision=2;
+                UPDATE tickets SET issue_id=position,issue_number=position,board_item_id='item'||position WHERE revision=2
+            """)
+            )
+        assert (await snapshot(db, 1))["start_revision"] == 2
+        await start_plan(db, 1, 2)
+        from test_architecture import SERVER
+
+        from task_manager.application.context import Context
+        from task_manager.application.contracts import Contract
+        from task_manager.worker import candidate
+        from task_manager.worker.roles import Assessment
+        from task_manager.worker.roles import Edit as Replacement
+
+        source = root / "source"
+        source.mkdir()
+        files.git(source, "init")
+        base = commit_file(source, "index.html", "<html></html>")
+        r = require(await Execution(db).claim(1, base), "developing")
+        assert r.ticket == "T2"
+        async with db.connect() as c:
+            assert await c.scalar(
+                text("select required_checks from ticket_runs where id=:id"),
+                {"id": r.id},
+            ) == ["calculator.api"]
+
+        def clone(
+            path: Path, url: str, token: SecretStr, run: Run, branch: str
+        ) -> None:
+            files.clone(source, path, run.base, branch)
+
+        async def scripted(ctx: Context) -> tuple[Usage, Contract]:
+            body = json.loads(ctx.payload)
+            ticket = json.loads(body["ticket"])
+            assert "POST /api/sum" in ticket["decisions"]
+            result: Contract
+            if ctx.role == "developer":
+                assert body["workspace"]["files"] == {"server.js": ""}
+                result = Replacement(path="server.js", replacement=SERVER.decode())
+            else:
+                result = Assessment(
+                    candidate=body["workspace"]["candidate"],
+                    verdict="accept",
+                    findings="tested",
+                )
+            return Usage(ctx.role, ctx.model, 1, 1, Decimal(".001"), 1, 0, None), result
+
+        patch.setattr(candidate, "checkout", clone)
+        patch.setattr(candidate, "generate", scripted)
+        async with db.begin() as c:
+            await c.execute(text("UPDATE worker_limits SET started=clock_timestamp()"))
+        for state in ("verifying", "pr_pending"):
+            await candidate.candidate(db, r, root, "fixture", SecretStr("fake"), 10)
+            r = require(await Execution(db).get(r.id), state)
     finally:
         await db.dispose()

@@ -44,12 +44,18 @@ async def check_models(
     results = {}
     for role, model in models.items():
         required = (
-            {"response_format"} if role == "manager" else {"tools", "tool_choice"}
+            {"response_format"}
+            if role in ("manager", "architect")
+            else {"tools", "tool_choice"}
         )
         if model not in catalog:
             results[role] = "unavailable"
         elif not required <= catalog[model]:
-            results[role] = "missing_format" if role == "manager" else "missing_tools"
+            results[role] = (
+                "missing_format"
+                if role in ("manager", "architect")
+                else "missing_tools"
+            )
         else:
             results[role] = "available"
     return results

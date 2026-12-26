@@ -6,8 +6,10 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from task_manager.adapters.github.ticket_updates import sync_issues
+from task_manager.adapters.postgres.architecture import approve_design, guard_draft
 from task_manager.adapters.postgres.events import record
 from task_manager.adapters.postgres.projects import Conflict, remember, replay
+from task_manager.application.architecture import Architecture
 from task_manager.application.context import Gateway, digest, encode
 from task_manager.application.contracts import Ticket
 from task_manager.application.planning import Edit, Message, Version, propose
@@ -35,7 +37,7 @@ async def workspace(db: AsyncEngine, project: int) -> dict[str, Any]:
             (
                 await conn.execute(
                     text("""
-            SELECT p.version,p.github,p.board_id,p.repository_id,
+            SELECT p.version,p.github,p.board_id,p.repository_id,p.models,p.target_branch,r.architecture,
                    (SELECT stopped='ticket_review' FROM worker_limits WHERE project_id=p.id) review_pending,
                    p.role_policy->'files' AS files,
                    (p.role_policy ? 'calculator_options') AS needs_interface,coalesce(m.turns,'[]') turns,
@@ -327,9 +329,56 @@ async def command(
             )
         elif latest != revision:
             raise Conflict
+        design = await conn.scalar(
+            text(
+                "SELECT architecture FROM plan_revisions WHERE project_id=:p AND revision=:rev"
+            ),
+            {"p": project, "rev": latest},
+        )
         if tickets:
+            if design:
+                await guard_draft(conn, project)
+                # Manual text edits preserve the reviewed file mapping and dependencies.
+                if not isinstance(body, Edit) or not await conn.scalar(
+                    text("""
+                    SELECT status='draft' FROM plan_revisions WHERE project_id=:p AND revision=:r
+                """),
+                    params,
+                ):
+                    raise Conflict
+                existing = await conn.execute(
+                    text("""
+                    SELECT ticket_id,description,acceptance_criteria,
+                    ARRAY(SELECT requires FROM dependencies d WHERE d.project_id=:p
+                        AND d.revision=:r AND d.ticket_id=t.ticket_id ORDER BY requires) AS deps
+                    FROM tickets t WHERE project_id=:p AND revision=:r ORDER BY position
+                """),
+                    params,
+                )
+                rows = existing.all()
+                if len(rows) != len(tickets):
+                    raise Conflict
+                for item, old in zip(tickets, rows, strict=True):
+                    if (
+                        item.ticket_id != old.ticket_id
+                        or sorted(item.dependencies) != old.deps
+                        or (
+                            item.ticket_id not in design["work"]
+                            and (
+                                item.description != old.description
+                                or item.acceptance_criteria != old.acceptance_criteria
+                            )
+                        )
+                    ):
+                        raise Conflict
             revision = latest + 1
             await draft(conn, project, revision, tickets)
+            if design:
+                await conn.execute(
+                    text("""UPDATE plan_revisions SET architecture=CAST(:data AS jsonb)
+                    WHERE project_id=:p AND revision=:new"""),
+                    {"p": project, "new": revision, "data": encode(design)},
+                )
             if isinstance(body, Message):
                 for call in usage:
                     await record(conn, project, revision, None, call)
@@ -349,6 +398,10 @@ async def command(
                 {**params, "approved": approved},
             )
             if approved:
+                if design:
+                    await approve_design(
+                        conn, project, revision, Architecture.model_validate(design)
+                    )
                 await conn.execute(
                     text(
                         "INSERT INTO publication_jobs(project_id,revision) VALUES(:p,:r)"
