@@ -2819,5 +2819,17 @@ async def architect_handoff(url: URL, root: Path, patch: pytest.MonkeyPatch) -> 
         for state in ("verifying", "pr_pending"):
             await candidate.candidate(db, r, root, "fixture", SecretStr("fake"), 10)
             r = require(await Execution(db).get(r.id), state)
+        from task_manager.adapters.postgres import pulls
+
+        async with db.begin() as c:
+            item = await pulls.candidate(c, r, root)
+            assert pulls.validate(item)["added"] == 1
+            await c.execute(
+                text(
+                    """UPDATE projects SET role_policy=jsonb_set(role_policy,'{checks}','["calculator.ui"]') WHERE id=1"""
+                )
+            )
+            with pytest.raises(Drift):
+                await pulls.candidate(c, r, root)
     finally:
         await db.dispose()

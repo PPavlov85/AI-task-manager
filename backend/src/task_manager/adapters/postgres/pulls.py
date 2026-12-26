@@ -39,10 +39,11 @@ async def candidate(c: AsyncConnection, r: Run, root: Path) -> Candidate:
         await c.execute(
             text("""
         SELECT r.checkout_path,r.feature_branch,r.context_snapshot,r.required_checks,
-            p.role_policy,t.issue_number,v.verdict,v.evidence,a.id AS attempt,r.check_floor
+            plan.architecture, p.role_policy,t.issue_number,v.verdict,v.evidence,a.id AS attempt,r.check_floor
         FROM ticket_runs r JOIN projects p ON p.id=r.project_id
         JOIN tickets t USING(project_id,revision,ticket_id)
         JOIN publication_jobs j USING(project_id,revision)
+        JOIN plan_revisions plan USING(project_id,revision)
         JOIN attempts a ON a.run_id=r.id AND a.attempt=r.corrections+1
         JOIN reviews v ON v.attempt_id=a.id AND v.candidate_sha=a.candidate_sha
         WHERE r.id=:id AND p.target_branch=r.target_branch AND j.state='done'
@@ -79,8 +80,20 @@ async def candidate(c: AsyncConnection, r: Run, root: Path) -> Candidate:
         )
     ).all()
     required = set(row.required_checks)
+    enabled = set(row.role_policy.get("checks", []))
+    expected = enabled
+    if row.architecture is not None:
+        design = row.architecture["work"].get(r.ticket)
+        if (
+            not design
+            or set(row.context_snapshot["files"]) != {design["path"]}
+            or design["path"] not in row.role_policy["files"]
+        ):
+            raise Drift
+        expected = {design["check"]}
     if (
-        required != set(row.role_policy.get("checks", []))
+        required != expected
+        or not required <= enabled
         or required != {x.check_id for x in checks}
         or sorted(row.evidence) != sorted(x.id for x in checks)
     ):
