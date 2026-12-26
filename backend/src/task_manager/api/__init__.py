@@ -22,7 +22,12 @@ from task_manager.adapters.github import PreflightError, Target, preflight
 from task_manager.adapters.postgres import development_engine, events, monitor
 from task_manager.adapters.postgres.discussion import Discuss, discuss
 from task_manager.adapters.postgres.planning import command, read, workspace
-from task_manager.adapters.postgres.projects import Conflict, projects, save
+from task_manager.adapters.postgres.projects import (
+    Conflict,
+    delete_project,
+    projects,
+    save,
+)
 from task_manager.application.context import Gateway
 from task_manager.application.contracts import Brief, Ticket
 from task_manager.application.planning import Edit, Message, Version
@@ -283,6 +288,11 @@ def create_app(
         return await save(
             db, key, project_id, command.model_dump(), eligibility(request, command)
         )
+
+    @app.delete(PREFIX + "/projects/{project_id}")
+    async def remove(project_id: ProjectId, expected_version: int) -> dict[str, bool]:
+        await delete_project(db, project_id, expected_version)
+        return {"deleted": True}
 
     gateway = planner or OfflinePlanning()
     base = PREFIX + "/projects/{project_id}"

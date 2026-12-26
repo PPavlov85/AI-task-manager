@@ -101,3 +101,66 @@ async def save(
             raise Conflict
         result = dict(row)
         return await remember(conn, key, digest, result)
+
+
+async def delete_project(db: AsyncEngine, project: int, version: int) -> None:
+    params = {"p": project, "v": version}
+    async with db.begin() as conn:
+        if not await conn.scalar(
+            text("SELECT id FROM projects WHERE id=:p AND version=:v FOR UPDATE"),
+            params,
+        ):
+            raise Conflict
+        if await conn.scalar(
+            text("""
+            SELECT EXISTS(SELECT FROM ticket_runs WHERE project_id=:p AND released_at IS NULL)
+            OR EXISTS(SELECT FROM publication_jobs WHERE project_id=:p AND state NOT IN ('paused','done'))
+            OR EXISTS(SELECT FROM worker_limits WHERE project_id=:p AND pending IS NOT NULL)
+            OR EXISTS(SELECT FROM project_requests WHERE result->>'discussion'=CAST(:p AS text)
+                AND result->>'pending'='true')
+            OR EXISTS(SELECT FROM external_operations WHERE project_id=:p AND state='pending')
+            """),
+            params,
+        ):
+            raise Conflict
+
+        # Remove dependents before their parents, within the same transaction.
+        for table in ("checks", "reviews"):
+            await conn.execute(
+                text(f"""DELETE FROM {table} WHERE attempt_id IN
+                (SELECT a.id FROM attempts a JOIN ticket_runs r ON r.id=a.run_id
+                 WHERE r.project_id=:p)"""),
+                params,
+            )
+        for table in (
+            "recovery_log",
+            "worker_limits",
+            "provider_usage",
+            "role_invocations",
+        ):
+            await conn.execute(text(f"DELETE FROM {table} WHERE project_id=:p"), params)
+        for table in ("attempts", "jobs"):
+            await conn.execute(
+                text(f"""DELETE FROM {table} WHERE run_id IN
+                (SELECT id FROM ticket_runs WHERE project_id=:p)"""),
+                params,
+            )
+        for table in (
+            "approvals",
+            "ticket_runs",
+            "dependencies",
+            "tickets",
+            "publication_jobs",
+            "worker_summaries",
+            "plan_revisions",
+            "manager_threads",
+            "commands",
+            "external_operations",
+            "events",
+        ):
+            await conn.execute(text(f"DELETE FROM {table} WHERE project_id=:p"), params)
+        await conn.execute(
+            text("DELETE FROM project_requests WHERE result->>'id'=CAST(:p AS text)"),
+            params,
+        )
+        await conn.execute(text("DELETE FROM projects WHERE id=:p"), params)

@@ -298,6 +298,13 @@ export default function App() {
                 project={current}
                 csrf={csrf}
                 expire={() => reset(true)}
+                deleted={(id) => {
+                  cache.setQueryData<Schema["Project"][]>(["projects"], (old) =>
+                    old?.filter((p) => p.id !== id),
+                  );
+                  select((active) => (active === id ? null : active));
+                  void projects.refetch();
+                }}
                 saved={(p) => {
                   cache.setQueryData<Schema["Project"][]>(
                     ["projects"],
