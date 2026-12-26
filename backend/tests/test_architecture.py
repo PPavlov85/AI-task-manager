@@ -153,3 +153,10 @@ def test_calculator_architecture() -> None:
     assert (
         run("calculator.integration", SERVER, UI.replace(b"/api/sum", b"/wrong")) == 1
     )
+
+
+def test_existing_plan_does_not_request_new_tickets() -> None:
+    fixed = discussion.architect_prompt({"keep_tickets": True})
+    assert "design_template" in fixed and "T1" not in fixed
+    assert "Use sequential" not in fixed
+    assert "Use sequential" in discussion.architect_prompt({"keep_tickets": False})

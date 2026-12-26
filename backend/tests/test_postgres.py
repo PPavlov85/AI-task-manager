@@ -2722,6 +2722,8 @@ async def architect_handoff(url: URL, root: Path, patch: pytest.MonkeyPatch) -> 
                 },
             },
         }
+        answer["tickets"] = [{"description": "ignore model rewrite"}]
+        answer["architecture"]["work"]["T1"] = {"ignored": True}
         for _ in range(2):
             await discuss(
                 db,
@@ -2731,6 +2733,8 @@ async def architect_handoff(url: URL, root: Path, patch: pytest.MonkeyPatch) -> 
                 generate,
             )
         view = await workspace(db, 1)
+        del answer["architecture"]["work"]["T1"]
+        assert view["tickets"][1]["description"] == "API"
         assert (
             view["architecture"] == answer["architecture"] and view["status"] == "draft"
         )
