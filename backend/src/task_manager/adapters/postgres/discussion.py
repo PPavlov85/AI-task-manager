@@ -44,6 +44,8 @@ async def discuss(
             encode(
                 {
                     "project_id": project,
+                    "github": view["github"],
+                    "board_id": view["board_id"],
                     "revision": view["revision"],
                     "status": view["status"],
                     "tickets": view["tickets"],

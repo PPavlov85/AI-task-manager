@@ -33,7 +33,7 @@ async def workspace(db: AsyncEngine, project: int) -> dict[str, Any]:
             (
                 await conn.execute(
                     text("""
-            SELECT p.version,p.github,coalesce(m.turns,'[]') turns,
+            SELECT p.version,p.github,p.board_id,coalesce(m.turns,'[]') turns,
                    r.revision,r.status,j.state publication,
                    (SELECT approved FROM approvals WHERE project_id=p.id
                      AND revision=r.revision AND run_id IS NULL ORDER BY id DESC LIMIT 1) approved,
