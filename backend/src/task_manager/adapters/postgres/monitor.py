@@ -44,7 +44,16 @@ class Recovery(BaseModel):
     version: int | None
 
 
+class PendingRequest(BaseModel):
+    invocation: int
+    role: str
+    model: str
+    created: datetime
+    failure: str | None
+
+
 class RunView(BaseModel):
+    pending_request: PendingRequest | None = None
     history: list[Recovery]
     recovery_hold: bool
     id: int
@@ -244,7 +253,25 @@ async def snapshot(db: AsyncEngine, project: int) -> dict[str, Any]:
             .mappings()
             .all()
         )
+        pending = (
+            (
+                await c.execute(
+                    text("""
+            SELECT i.id invocation, i.role, i.requested_model model, i.created_at created,
+                CASE WHEN u.id IS NOT NULL THEN 'unpriced' ELSE i.failure_code END failure
+            FROM role_invocations i JOIN worker_limits w ON w.project_id=i.project_id
+            LEFT JOIN provider_usage u ON u.worker_invocation=i.id
+            WHERE i.project_id=:p AND i.run_id=:r AND w.stopped='uncertain'
+              AND (w.pending=i.id OR (u.id IS NOT NULL AND u.cost_usd IS NULL))
+            ORDER BY i.id DESC LIMIT 1"""),
+                    {"p": project, "r": row.id},
+                )
+            )
+            .mappings()
+            .first()
+        )
         result["run"] = {
+            "pending_request": dict(pending) if pending else None,
             "history": [dict(entry) for entry in history],
             "recovery_hold": await held(c, project, row.id),
             "id": row.id,

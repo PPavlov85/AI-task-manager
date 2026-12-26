@@ -7,7 +7,9 @@ from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
+from openai import APIConnectionError, APIStatusError, APITimeoutError
 from pydantic import SecretStr
+from pydantic_ai.exceptions import ModelHTTPError, UnexpectedModelBehavior
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -268,7 +270,24 @@ async def work(
             {"i": inv, "d": digest(payload), "v": digest(ctx.instructions)},
         )
     await charge(db, r, invocation=inv, policy=row.role_policy)
-    usage, output = await generate(ctx)
+    try:
+        usage, output = await generate(ctx)
+    except Exception as exc:
+        code = "unconfirmed"
+        if isinstance(exc, (ModelHTTPError, APIStatusError)):
+            code = f"http_{exc.status_code}"
+        elif isinstance(exc, (APITimeoutError, TimeoutError)):
+            code = "timeout"
+        elif isinstance(exc, APIConnectionError):
+            code = "connection"
+        elif isinstance(exc, UnexpectedModelBehavior):
+            code = "invalid_response"
+        async with db.begin() as conn:
+            await conn.execute(
+                text("UPDATE role_invocations SET failure_code=:code WHERE id=:inv"),
+                {"code": code, "inv": inv},
+            )
+        raise
     await settle(db, inv, usage)
     await charge(db, r, int(dev), policy=row.role_policy)
     await local(clean, path, branch, expected)
