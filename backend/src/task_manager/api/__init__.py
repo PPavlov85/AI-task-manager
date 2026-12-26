@@ -42,9 +42,16 @@ from task_manager.adapters.postgres.projects import (
     projects,
     save,
 )
+from task_manager.application.architecture import Architecture
 from task_manager.application.context import Gateway
 from task_manager.application.contracts import Brief, Ticket
-from task_manager.application.planning import DiscussionDenied, Edit, Message, Version
+from task_manager.application.planning import (
+    DiscussionDenied,
+    Edit,
+    Generation,
+    Message,
+    Version,
+)
 from task_manager.settings import load_settings
 
 ProjectId = Annotated[int, Path(gt=0, le=2**63 - 1)]
@@ -146,6 +153,7 @@ class ReviewTicket(Ticket):
 
 
 class PlanningView(BaseModel):
+    architecture: Architecture | None = None
     updates: list[Ticket] | None = None
     needs_interface: bool = False
     discussion: bool = False
@@ -401,7 +409,9 @@ def create_app(
         return {"recovered": True}
 
     @app.post(base + "/plans/generate")
-    async def generate_plan(project_id: ProjectId, key: Key, body: Version) -> Response:
+    async def generate_plan(
+        project_id: ProjectId, key: Key, body: Generation
+    ) -> Response:
         return await manager_request(project_id, key, body)
 
     @app.post(base + "/discussion")

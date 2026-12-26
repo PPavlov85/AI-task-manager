@@ -36,7 +36,7 @@ def test_catalog_by_role() -> None:
     ) == {
         "manager": "available",
         "developer": "available",
-        "architect": "missing_tools",
+        "architect": "available",
         "qa": "unavailable",
     }
     assert asyncio.run(

@@ -394,6 +394,15 @@ export interface components {
             /** Cost Usd */
             cost_usd?: string | null;
         };
+        /** Architecture */
+        Architecture: {
+            /** Summary */
+            summary: string;
+            /** Work */
+            work: {
+                [key: string]: components["schemas"]["TaskDesign"];
+            };
+        };
         /** Brief */
         Brief: {
             /** Goal */
@@ -439,6 +448,16 @@ export interface components {
             expected_version: number;
             /** Tickets */
             tickets: components["schemas"]["Ticket"][];
+        };
+        /** Generation */
+        Generation: {
+            /** Expected Version */
+            expected_version: number;
+            /**
+             * Keep Tickets
+             * @default false
+             */
+            keep_tickets: boolean;
         };
         /** GitHubTarget */
         GitHubTarget: {
@@ -521,6 +540,7 @@ export interface components {
         };
         /** PlanningView */
         PlanningView: {
+            architecture?: components["schemas"]["Architecture"] | null;
             /** Updates */
             updates?: components["schemas"]["Ticket"][] | null;
             /**
@@ -694,6 +714,23 @@ export interface components {
              * @enum {string}
              */
             merge_mode: "manual" | "automatic";
+        };
+        /** TaskDesign */
+        TaskDesign: {
+            /** Path */
+            path: string;
+            /**
+             * Operation
+             * @enum {string}
+             */
+            operation: "create" | "edit";
+            /**
+             * Check
+             * @enum {string}
+             */
+            check: "calculator.ui" | "calculator.api" | "calculator.integration" | "python.syntax" | "python.unittest" | "node.syntax";
+            /** Instructions */
+            instructions: string;
         };
         /** Ticket */
         Ticket: {
@@ -1352,7 +1389,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["Version"];
+                "application/json": components["schemas"]["Generation"];
             };
         };
         responses: {

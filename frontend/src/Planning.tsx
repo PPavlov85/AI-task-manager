@@ -17,8 +17,18 @@ type View = Schema["PlanningView"];
 type Ticket = Schema["Ticket"];
 type Props = { project: Schema["Project"]; csrf: string; expire: () => void };
 const managerErrors: Record<string, string> = {
+  architect_empty:
+    "No published tickets remain to design. Generate a new plan for additional work.",
+  architect_changed:
+    "The active work changed during design. Reload the plan and review the current ticket.",
+  architect_source:
+    "The Architect could not read the selected project files. Check GitHub access and the target branch.",
+  architect_busy:
+    "Finish or resolve the active work before replacing the plan. No model request was sent.",
+  architect_model:
+    "The Architect model is missing, unavailable or lacks JSON support. Open Settings → Test models and save a supported Architect model.",
   plan_invalid:
-    "The Manager returned an invalid ticket plan. Clarify the tickets and dependencies, then generate again.",
+    "The Architect returned an invalid file, check or ticket plan. Discuss the requirements with the Manager and generate again. The existing plan is unchanged.",
   conversation_empty: "Discuss the requirements with the Manager first.",
   manager_interrupted:
     "An earlier request was interrupted. Check OpenRouter activity for charges before clearing it.",
@@ -411,7 +421,7 @@ function Review({
             </label>
             <small>
               {view.discussion
-                ? "Send your requirements first. Generate a draft from the saved chat using OpenRouter, then review it before approval."
+                ? "The Architect uses your saved chat and selected project files to propose a design and tickets. Answer any questions here, then generate again."
                 : "Offline planner · Each message creates a new draft."}
             </small>
             <button
@@ -436,7 +446,7 @@ function Review({
                   if (
                     !revision ||
                     window.confirm(
-                      "Replace this plan with a new draft from the saved conversation? This pauses pending publication.",
+                      "Ask the Architect for a new plan using saved chat and selected source files? A valid draft replaces the current plan, pauses publication and retires any unchanged attempt without a commit.",
                     )
                   )
                     act("generate");
@@ -468,9 +478,20 @@ function Review({
                 </span>
                 <b>{status}</b>
               </div>
+              {view.architecture && (
+                <div className="architecture">
+                  <strong>Architecture</strong>
+                  <p>{view.architecture.summary}</p>
+                  <small>
+                    Approval authorizes the listed file changes and checks.
+                    Discuss design changes with the Manager and regenerate
+                    before approval.
+                  </small>
+                </div>
+              )}
               {status === "refused" && (
                 <p className="warning">
-                  Revision refused. Edit the tickets to create a new draft.
+                  Revision refused. Create a new draft before approval.
                 </p>
               )}
               {status === "approved" && (
@@ -489,6 +510,23 @@ function Review({
                       GitHub Project <ExternalLink size={14} />
                     </a>
                   )}
+                  {ready && view.discussion && (
+                    <button
+                      className="primary"
+                      disabled={!!message.trim() || !!editing}
+                      onClick={() => {
+                        if (
+                          window.confirm(
+                            "Ask the Architect to design the remaining tickets using selected source files and the saved conversation? Ticket text and dependencies stay fixed. A valid draft retires an unchanged attempt without a commit. Review and approve it before restarting.",
+                          )
+                        )
+                          act("generate", { keep_tickets: true });
+                      }}
+                    >
+                      {" "}
+                      <ClipboardList /> Design remaining tickets{" "}
+                    </button>
+                  )}
                   {view.publication === "paused" && (
                     <p>
                       Publication is paused. Review the publication job before
@@ -506,6 +544,7 @@ function Review({
               )}
               <fieldset disabled={locked}>
                 {(editing ?? tickets).map((ticket, i) => {
+                  const design = view.architecture?.work[ticket.ticket_id];
                   const issue = tickets.find(
                     (t) => t.ticket_id === ticket.ticket_id,
                   )?.issue_number;
@@ -514,7 +553,7 @@ function Review({
                       <div className="ticketHeading">
                         <span>{i + 1}</span>
                         <strong>{ticket.ticket_id}</strong>
-                        {editing ? (
+                        {editing && !view.architecture ? (
                           <>
                             <button
                               aria-label={"Move " + ticket.ticket_id + " up"}
@@ -542,7 +581,21 @@ function Review({
                           </a>
                         ) : null}
                       </div>
-                      {editing ? (
+                      {design ? (
+                        <div className="technicalScope">
+                          <strong>
+                            {design.operation === "create" ? "Create" : "Edit"}{" "}
+                            <code>{design.path}</code>
+                          </strong>
+                          <p>{design.instructions}</p>
+                          <small>Required check · {design.check}</small>
+                        </div>
+                      ) : (
+                        view.architecture && (
+                          <small>Completed in an earlier revision</small>
+                        )
+                      )}
+                      {editing && (!view.architecture || design) ? (
                         <>
                           <label>
                             Description for {ticket.ticket_id}
@@ -566,7 +619,7 @@ function Review({
                               }
                             />
                           </label>
-                          {editing.length > 1 && (
+                          {!view.architecture && editing.length > 1 && (
                             <fieldset>
                               <legend>
                                 Dependencies for {ticket.ticket_id}
@@ -651,28 +704,30 @@ function Review({
                 ) : (
                   <>
                     <div className="actions">
-                      <button
-                        onClick={() => {
-                          confirm(false);
-                          edit(
-                            tickets.map(
-                              ({
-                                ticket_id,
-                                description,
-                                acceptance_criteria,
-                                dependencies,
-                              }) => ({
-                                ticket_id,
-                                description,
-                                acceptance_criteria,
-                                dependencies,
-                              }),
-                            ),
-                          );
-                        }}
-                      >
-                        Edit tickets
-                      </button>
+                      {(!view.architecture || status === "draft") && (
+                        <button
+                          onClick={() => {
+                            confirm(false);
+                            edit(
+                              tickets.map(
+                                ({
+                                  ticket_id,
+                                  description,
+                                  acceptance_criteria,
+                                  dependencies,
+                                }) => ({
+                                  ticket_id,
+                                  description,
+                                  acceptance_criteria,
+                                  dependencies,
+                                }),
+                              ),
+                            );
+                          }}
+                        >
+                          Edit tickets
+                        </button>
+                      )}
                       {status === "draft" && (
                         <button
                           className="refuse"
@@ -690,7 +745,9 @@ function Review({
                             checked={checked}
                             onChange={(e) => confirm(e.target.checked)}
                           />
-                          I reviewed all tickets in revision {revision}.
+                          I reviewed all tickets
+                          {view.architecture ? ", files and checks" : ""} in
+                          revision {revision}.
                         </label>
                         <button
                           className="primary"

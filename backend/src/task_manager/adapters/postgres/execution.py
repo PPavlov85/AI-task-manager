@@ -113,10 +113,12 @@ class Execution:
                     COMPLETION
                     + """
                 INSERT INTO ticket_runs(project_id,revision,ticket_id,state,base_sha,target_branch,required_checks)
-                SELECT t.project_id,t.revision,t.ticket_id,'developing',:base,:target,:checks
+                SELECT t.project_id,t.revision,t.ticket_id,'developing',:base,:target,
+                CASE WHEN v.architecture IS NOT NULL THEN ARRAY[v.architecture->'work'->t.ticket_id->>'check'] ELSE CAST(:checks AS text[]) END
                 FROM tickets t JOIN plan_revisions v USING(project_id,revision)
                 JOIN publication_jobs j USING(project_id,revision)
                 WHERE t.project_id=:p AND v.status='approved' AND j.state='done'
+                AND (v.architecture IS NULL OR v.architecture->'work' ? t.ticket_id)
                 AND (SELECT approved FROM approvals WHERE project_id=:p
                     AND revision=t.revision AND run_id IS NULL ORDER BY id DESC LIMIT 1) IS TRUE
                 AND t.revision=(SELECT max(revision) FROM plan_revisions WHERE project_id=:p)

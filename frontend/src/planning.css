@@ -273,3 +273,23 @@
     min-height: 0;
   }
 }
+.architecture,
+.technicalScope {
+  margin: 14px 0;
+  padding: 14px 16px;
+  background: #f5f4ff;
+  border-radius: 10px;
+  font-size: 13px;
+}
+.architecture strong,
+.technicalScope strong {
+  color: #4735c9;
+}
+.technicalScope {
+  border-left: 3px solid #7968ec;
+  background: #f8f9fc;
+}
+.architecture p,
+.technicalScope p {
+  margin: 8px 0;
+}

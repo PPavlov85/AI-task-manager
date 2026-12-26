@@ -7,6 +7,7 @@ from hashlib import sha256
 from pathlib import Path
 from types import MappingProxyType
 
+from task_manager.adapters.runner.calculator import API, NODE
 from task_manager.adapters.runner.docker import FIXTURE, IMAGE, Profile, execute
 from task_manager.adapters.workspace.files import LIMIT, document, git, permitted
 from task_manager.domain.checks import Evidence, Outcome
@@ -41,6 +42,16 @@ assert page.fields >= 2 and page.button and page.result
 PROFILES = MappingProxyType(
     {
         "fixture.add": FIXTURE,
+        "node.syntax": Profile(
+            NODE,
+            (
+                "node",
+                "-e",
+                "const fs=require('node:fs');const file=fs.readdirSync('.').find(f=>f.endsWith('.js'));require('node:child_process').execFileSync(process.execPath,['--check',file]);",
+            ),
+        ),
+        "calculator.api": Profile(NODE, ("node", "-e", API, "api")),
+        "calculator.integration": Profile(NODE, ("node", "-e", API, "integration")),
         "calculator.ui": Profile(IMAGE, ("python", "-IB", "-c", CALCULATOR_UI)),
         "python.syntax": Profile(
             IMAGE,
@@ -82,7 +93,16 @@ def snapshot(
         raise ValueError("full candidate SHA required")
     if read_git("cat-file", "-t", sha).strip() != b"commit":
         raise ValueError("candidate must be a commit")
-    if check_id == "calculator.ui":
+    if check_id in ("calculator.api", "calculator.integration"):
+        expected = {"server.js"}
+        if check_id == "calculator.integration":
+            expected.add("index.html")
+        if names != expected:
+            raise ValueError("calculator service scope mismatch")
+    elif check_id == "node.syntax":
+        if len(names) != 1 or not next(iter(names)).endswith(".js"):
+            raise ValueError("one JavaScript file required")
+    elif check_id == "calculator.ui":
         if names != {"index.html"}:
             raise ValueError("calculator.ui requires index.html")
     elif not 0 < len(names) <= 64 or not any(name.endswith(".py") for name in names):

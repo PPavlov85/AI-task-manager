@@ -30,6 +30,10 @@ class Version(Contract):
     expected_version: int = Field(gt=0, lt=2**63)
 
 
+class Generation(Version):
+    keep_tickets: bool = False
+
+
 class Message(Version):
     message: Text = Field(max_length=2048)
 
