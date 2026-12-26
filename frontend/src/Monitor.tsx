@@ -280,9 +280,8 @@ export default function Monitor({
                 )}
                 {r.reason === "budget" && (
                   <p role="alert">
-                    Check project spending and worker request, tool and time
-                    limits. Have the worker operator clear the budget stop after
-                    reviewing usage.
+                    Open Settings → Worker limits. Check spending, increase any
+                    exhausted limits and choose Save and resume.
                   </p>
                 )}
                 {r.reason === "no_changes" && (
@@ -389,7 +388,7 @@ export default function Monitor({
                       </button>
                     </>
                   )}
-                  {r.active && r.resumable && (
+                  {r.active && r.resumable && r.reason !== "budget" && (
                     <>
                       <p>
                         Confirm pending work is resolved before resuming this

@@ -22,7 +22,12 @@ from task_manager.adapters.agents.catalog import check_models
 from task_manager.adapters.agents.planning import OfflinePlanning
 from task_manager.adapters.github import PreflightError, Target, preflight
 from task_manager.adapters.github.ticket_updates import IssueChanged
-from task_manager.adapters.postgres import development_engine, events, monitor
+from task_manager.adapters.postgres import (
+    development_engine,
+    events,
+    monitor,
+    worker_settings,
+)
 from task_manager.adapters.postgres.discussion import Discuss, discuss, recover
 from task_manager.adapters.postgres.planning import (
     approve_updates,
@@ -327,6 +332,17 @@ def create_app(
     async def start_plan(project_id: ProjectId, revision: Revision) -> dict[str, bool]:
         await monitor.start_plan(db, project_id, revision)
         return {"started": True}
+
+    @app.get(base + "/worker-limits")
+    async def get_limits(project_id: ProjectId) -> worker_settings.UsageView | None:
+        async with db.connect() as c:
+            return await worker_settings.read(c, project_id)
+
+    @app.put(base + "/worker-limits")
+    async def update_limits(
+        project_id: ProjectId, body: worker_settings.Change
+    ) -> worker_settings.UsageView:
+        return await worker_settings.change(db, project_id, body)
 
     @app.get(base + "/monitor", response_model=monitor.Monitor)
     async def execution_status(project_id: ProjectId) -> dict[str, Any]:
