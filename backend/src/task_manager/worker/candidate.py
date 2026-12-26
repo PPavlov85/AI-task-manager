@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from task_manager.adapters.github.pulls import transfer
 from task_manager.adapters.postgres.context import ContextStore
-from task_manager.adapters.postgres.execution import Execution, locked
+from task_manager.adapters.postgres.execution import Execution, locked, move
 from task_manager.adapters.postgres.limits import charge, settle
 from task_manager.adapters.runner.registry import check
 from task_manager.adapters.workspace import files
@@ -241,7 +241,7 @@ async def work(
     if dev:
         ctx.authorize("patch")
         extra = {"files": content, "feedback": row.feedback if r.corrections else None}
-        instruction = "Return one supplied file path and its full replacement for this ticket. An empty file may be created."
+        instruction = "Return one supplied file path and its full replacement for this ticket. An empty file may be created. If the behavior already exists, isolate the requested logic in a reusable function when that improves testability. Avoid unrelated or cosmetic edits."
     else:
         ctx.authorize("diff")
         ctx.authorize("check")
@@ -294,7 +294,13 @@ async def work(
     if dev:
         if not isinstance(output, Edit) or output.path not in docs:
             raise PermissionError
-        head = await local(commit, path, output, docs[output.path], r)
+        original = docs[output.path]
+        if original is not None and original.text == output.replacement:
+            async with locked(db, r, "developing") as c:
+                if c:
+                    await move(c, r, "paused", "no_changes")
+            return
+        head = await local(commit, path, output, original, r)
         await store.freeze(r, head)
     else:
         if (

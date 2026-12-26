@@ -285,6 +285,14 @@ export default function Monitor({
                     reviewing usage.
                   </p>
                 )}
+                {r.reason === "no_changes" && (
+                  <p role="alert">
+                    Developer returned the existing file. Check whether an
+                    earlier ticket already meets these criteria. Resolve and
+                    resume requests another Developer response and can incur a
+                    charge.
+                  </p>
+                )}
                 {r.reason === "infrastructure" && (
                   <p role="alert">
                     Check worker connectivity, GitHub access, Docker and
