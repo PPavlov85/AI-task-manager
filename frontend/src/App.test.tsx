@@ -44,7 +44,13 @@ it("rejects invalid settings before sending a write", async () => {
   const user = userEvent.setup();
   await user.click(await screen.findByText("Create project"));
   expect(screen.getByRole("alert")).toHaveTextContent("owner/repository");
+  expect(screen.getByRole("alert")).toHaveFocus();
   expect(fetcher).toHaveBeenCalledTimes(2);
+  await user.type(screen.getByLabelText("Repository"), "octo/demo");
+  await user.type(screen.getByLabelText("Project board number"), "3");
+  await user.click(screen.getByText("Verify access"));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(fetcher.mock.calls.at(-1)?.[0]).toMatch(/preflight$/);
 });
 it("reports an unavailable board without showing server details", async () => {
   mock(422, { detail: "project_missing_or_inaccessible" });
