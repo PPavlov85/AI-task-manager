@@ -22,6 +22,10 @@ from task_manager.application.contracts import (
 )
 
 
+class DiscussionDenied(PermissionError):
+    """A Manager request rejected before inference, with a public reason code."""
+
+
 class Version(Contract):
     expected_version: int = Field(gt=0, lt=2**63)
 

@@ -30,7 +30,7 @@ from task_manager.adapters.postgres.projects import (
 )
 from task_manager.application.context import Gateway
 from task_manager.application.contracts import Brief, Ticket
-from task_manager.application.planning import Edit, Message, Version
+from task_manager.application.planning import DiscussionDenied, Edit, Message, Version
 from task_manager.settings import load_settings
 
 ProjectId = Annotated[int, Path(gt=0, le=2**63 - 1)]
@@ -197,6 +197,12 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def invalid(request: Request, exc: RequestValidationError) -> Response:
+        if (
+            request.method == "PUT"
+            and "/plans/" in request.url.path
+            and any(err["msg"].endswith("cyclic dependencies") for err in exc.errors())
+        ):
+            return JSONResponse({"detail": "dependency_cycle"}, status_code=422)
         return error(422)
 
     @app.post(PREFIX + "/session", response_model=None)
@@ -321,6 +327,8 @@ def create_app(
             return error(503)
         try:
             return JSONResponse(await discuss(db, project_id, key, body, discussion))
+        except DiscussionDenied as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=503)
         except PermissionError:
             return error(503)
 
