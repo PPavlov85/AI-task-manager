@@ -1802,7 +1802,26 @@ async def merge_scenario(url: URL) -> None:
             request.url.path == "/graphql"
             and json.loads(request.content)["variables"]["id"] == "PR_7"
         )
+        project = pr["repository"]["databaseId"]
+        if (
+            project in (6, 11)
+            and pr["state"] == "MERGED"
+            and project not in stale_reads
+        ):
+            stale_reads.append(project)
+            if project == 11:
+                # The ref advanced before the PR state propagated to GraphQL.
+                return httpx.Response(
+                    200, json={"data": {"node": dict(pr, state="OPEN")}}
+                )
+            # The PR state propagated before the target ref.
+            repo = dict(pr["repository"], ref={"target": {"oid": base}})
+            return httpx.Response(
+                200, json={"data": {"node": dict(pr, repository=repo)}}
+            )
         return httpx.Response(200, json={"data": {"node": pr}})
+
+    stale_reads: list[int] = []
 
     async def seed(project: int) -> Run:
         branch = f"feature/run-{project}-" + "1" * 32
@@ -2048,6 +2067,9 @@ async def merge_scenario(url: URL) -> None:
                 await db.dispose()
                 assert await merge(db, 12, api) == reserved
                 assert await store.claim(12, base) is None
+                assert stale_reads == [6, 11]
+                pr["repository"]["ref"]["target"]["oid"] = sha
+                require(await merge(db, 12, api), "blocked")
                 assert writes == [1, 2, 6, 7, 8, 11]
                 blocked = require(await store.get(10), "blocked")
                 await act(

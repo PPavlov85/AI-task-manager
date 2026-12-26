@@ -1,5 +1,6 @@
 """Inspect a persisted PR node, request an exact-head merge and verify its ancestry."""
 
+import asyncio
 import re
 from dataclasses import dataclass
 from urllib.parse import quote
@@ -26,6 +27,10 @@ class Snapshot:
     state: str
     green: bool = False
     commit: str | None = None
+
+
+class _RefMismatch(Drift):
+    """The target ref and PR may have been read at different times."""
 
 
 class GitHubMerge:
@@ -57,6 +62,17 @@ class GitHubMerge:
         )
 
     async def inspect(self, r: Run, node: str, branch: str) -> Snapshot:
+        # After a merge, GitHub can expose the new ref before the PR state
+        # (or vice versa). Retry reads only, never the merge mutation.
+        if r.state == "confirming":
+            for delay in (0.25, 1.0, 2.0):
+                try:
+                    return await self._inspect_once(r, node, branch)
+                except _RefMismatch:
+                    await asyncio.sleep(delay)
+        return await self._inspect_once(r, node, branch)
+
+    async def _inspect_once(self, r: Run, node: str, branch: str) -> Snapshot:
         result = await read(
             self.client,
             "/graphql",
@@ -89,6 +105,8 @@ class GitHubMerge:
                 raise Drift
             if [p["oid"] for p in commit["parents"]["nodes"]] != [r.base, r.head]:
                 raise Drift
+            if tip == r.base:
+                raise _RefMismatch
             if tip != sha:
                 comparison = await read(
                     self.client, f"/repos/{self.slug}/compare/{sha}...{tip}", "ancestry"
@@ -101,8 +119,10 @@ class GitHubMerge:
             return Snapshot("merged", commit=sha)
         if pr["state"] != "OPEN":
             return Snapshot("closed")
-        if tip != r.base or (pr["headRepository"] or {}).get("id") != repo["id"]:
+        if (pr["headRepository"] or {}).get("id") != repo["id"]:
             raise Drift
+        if tip != r.base:
+            raise _RefMismatch
         commit = pr["commits"]["nodes"][0]["commit"]
         if commit["oid"] != r.head:
             raise Drift
