@@ -1501,6 +1501,42 @@ async def publication_scenario(url: URL, cut: str) -> None:
             assert generated["tickets"][0]["acceptance_criteria"] == [
                 "Keys enter digits"
             ]
+            # A synchronized issue can have a marker from before its scope changed.
+            from task_manager.adapters.postgres.limits import summary
+
+            async with db.begin() as c:
+                await c.execute(
+                    text("""
+                    UPDATE ticket_runs SET state='merged' WHERE revision=1;
+                    UPDATE plan_revisions SET status='superseded';
+                    INSERT INTO plan_revisions(project_id,revision,status) VALUES(1,4,'approved');
+                    INSERT INTO approvals(project_id,revision,approved) VALUES(1,4,true);
+                    INSERT INTO tickets(project_id,revision,ticket_id,position,description,acceptance_criteria)
+                      VALUES(1,4,'A',1,'add','["sum"]'),(1,4,'B',2,'document','["examples"]');
+                    INSERT INTO dependencies VALUES(1,4,'B','A');
+                    INSERT INTO publication_jobs(project_id,revision) VALUES(1,4)
+                """)
+                )
+            issues[0]["body"] = "Updated after sync"
+            assert await publish(db, 1, 4, api)
+            assert len(issues) == len(items) == 3
+            assert not await summary(db, 1)
+            dependent = require(await work.claim(1, "b" * 40), "developing")
+            assert dependent.ticket == "B" and dependent.revision == 4
+            async with db.begin() as c:
+                await c.execute(
+                    text(
+                        "UPDATE ticket_runs SET state='merged',released_at=now() WHERE revision=4"
+                    )
+                )
+            assert await summary(db, 1)
+            assert await work.claim(1, "c" * 40) is None
+            async with db.begin() as c:
+                await c.execute(
+                    text("""UPDATE tickets SET acceptance_criteria='["new requirement"]'
+                    WHERE revision=4 AND ticket_id='A'""")
+                )
+            assert require(await work.claim(1, "d" * 40), "developing").ticket == "A"
     finally:
         await db.dispose()
 

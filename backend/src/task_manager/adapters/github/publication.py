@@ -104,11 +104,11 @@ class Publication:
                 raise Unresolved
             seen.add(after)
 
-    async def find_issue(self, marker: str, known: str | None) -> Issue | None:
+    async def find_issue(self, marker: str | None, known: str | None) -> Issue | None:
         matches = [
             issue(row)
             for row in await self.collect("issues")
-            if row["id"] == known or marker in row["body"]
+            if row["id"] == known or (marker and marker in row["body"])
         ]
         if len(matches) > 1 or (known and (not matches or matches[0].node != known)):
             raise Unresolved

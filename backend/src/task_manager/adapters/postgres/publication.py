@@ -15,6 +15,7 @@ from task_manager.adapters.github.publication import (
     Publication,
     Unresolved,
 )
+from task_manager.adapters.postgres.completion import COMPLETION
 from task_manager.application.context import digest, encode, safe
 from task_manager.application.contracts import Ticket
 
@@ -123,6 +124,43 @@ async def publish_ticket(
     db: AsyncEngine, job: Job, api: Publication, t: Ticket
 ) -> None:
     safe(t.model_dump_json())
+    async with db.connect() as c:
+        merged = (
+            await c.execute(
+                text(
+                    COMPLETION
+                    + """
+            SELECT issue_id,issue_number,issue_node_id,board_item_id FROM completed
+            WHERE ticket_id=:ticket AND revision<:r"""
+                ),
+                {**job.params, "ticket": t.ticket_id},
+            )
+        ).one_or_none()
+    if merged:
+        if not merged.issue_node_id or not merged.board_item_id:
+            raise Unresolved
+        remote_issue = await api.find_issue(None, merged.issue_node_id)
+        if remote_issue != Issue(
+            merged.issue_id, merged.issue_number, merged.issue_node_id
+        ):
+            raise Unresolved
+        existing = await api.find_card(merged.issue_node_id)
+        if not existing or existing.id != merged.board_item_id:
+            raise Unresolved
+        async with db.begin() as c:
+            await authorized(c, job)
+            await c.execute(
+                text("""UPDATE tickets SET issue_id=:issue_id,issue_number=:issue_number,
+                issue_node_id=:issue_node_id,board_item_id=:board_item_id,board_status=:status
+                WHERE project_id=:p AND revision=:r AND ticket_id=:ticket"""),
+                {
+                    **job.params,
+                    **merged._mapping,
+                    "status": existing.status,
+                    "ticket": t.ticket_id,
+                },
+            )
+        return
     # Older deployments keyed Issues by ticket ID alone. Keep the original
     # mapping only for the same scope, even if a later draft reuses T1.
     legacy = digest(encode([job.report.repository_id, t.ticket_id]))

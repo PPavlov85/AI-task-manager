@@ -5,6 +5,7 @@ from decimal import Decimal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from task_manager.adapters.postgres.completion import COMPLETION
 from task_manager.adapters.postgres.execution import locked
 from task_manager.application.context import Usage, encode
 from task_manager.application.execution import Run
@@ -116,13 +117,15 @@ async def summary(db: AsyncEngine, p: int) -> bool:
     async with db.begin() as c:
         row = (
             await c.execute(
-                text("""
+                text(
+                    COMPLETION
+                    + """
           SELECT v.revision,count(*) AS total FROM plan_revisions v JOIN tickets t USING(project_id,revision)
           WHERE v.project_id=:p AND v.status='approved'
           AND v.revision=(SELECT max(revision) FROM plan_revisions WHERE project_id=:p)
-          GROUP BY v.revision HAVING bool_and(EXISTS(SELECT FROM ticket_runs r WHERE r.project_id=:p
-          AND r.revision=t.revision AND r.ticket_id=t.ticket_id AND r.state='merged' AND r.released_at IS NOT NULL))
-        """),
+          GROUP BY v.revision HAVING bool_and(EXISTS(SELECT FROM completed m WHERE m.ticket_id=t.ticket_id))
+        """
+                ),
                 {"p": p},
             )
         ).one_or_none()
