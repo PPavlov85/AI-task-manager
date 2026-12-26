@@ -12,9 +12,36 @@ from task_manager.adapters.workspace.files import LIMIT, document, git, permitte
 from task_manager.domain.checks import Evidence, Outcome
 from task_manager.domain.fixture import ACCEPTANCE, MODULE, TEST
 
+CALCULATOR_UI = """
+from html.parser import HTMLParser
+from pathlib import Path
+
+class Calculator(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.fields = 0
+        self.button = False
+        self.result = False
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        if tag == 'input' and values.get('type', 'text') in ('number', 'text'):
+            self.fields += 1
+        if tag == 'button' or (tag == 'input' and values.get('type') in ('button', 'submit')):
+            self.button = True
+        if tag == 'output' or any(key in (values.get('id') or '').lower() for key in ('sum', 'result', 'output')):
+            self.result = True
+
+page = Calculator()
+page.feed(Path("index.html").read_text())
+page.close()
+assert page.fields >= 2 and page.button and page.result
+"""
+
 PROFILES = MappingProxyType(
     {
         "fixture.add": FIXTURE,
+        "calculator.ui": Profile(IMAGE, ("python", "-IB", "-c", CALCULATOR_UI)),
         "python.syntax": Profile(
             IMAGE,
             (
@@ -55,7 +82,10 @@ def snapshot(
         raise ValueError("full candidate SHA required")
     if read_git("cat-file", "-t", sha).strip() != b"commit":
         raise ValueError("candidate must be a commit")
-    if not 0 < len(names) <= 64 or not any(name.endswith(".py") for name in names):
+    if check_id == "calculator.ui":
+        if names != {"index.html"}:
+            raise ValueError("calculator.ui requires index.html")
+    elif not 0 < len(names) <= 64 or not any(name.endswith(".py") for name in names):
         raise ValueError("select 1-64 files including Python source")
     result = {}
     for name in sorted(names):

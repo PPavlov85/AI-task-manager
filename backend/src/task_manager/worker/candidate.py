@@ -71,8 +71,11 @@ def clean(path: Path, branch: str, expected: str) -> None:
         raise files.Conflict
 
 
-def commit(path: Path, edit: Edit, original: files.Document, r: Run) -> str:
-    files.patch(path, edit.path, original.sha256, edit.replacement)
+def commit(path: Path, edit: Edit, original: files.Document | None, r: Run) -> str:
+    if original is None:
+        files.create(path, edit.path, edit.replacement)
+    else:
+        files.patch(path, edit.path, original.sha256, edit.replacement)
     files.git(path, "--literal-pathspecs", "add", "--", edit.path)
     files.git(
         path,
@@ -171,8 +174,15 @@ async def work(
         verify_marker(path, marker)
     expected = r.head or row.prior or r.base
     await local(clean, path, branch, expected)
-    docs = {n: await local(files.read, path, n) for n in names}
-    content = {n: d.text for n, d in docs.items()}
+    docs: dict[str, files.Document | None] = {}
+    for name in names:
+        try:
+            docs[name] = await local(files.read, path, name)
+        except FileNotFoundError:
+            if not dev or name not in row.role_policy.get("create", []) or "/" in name:
+                raise
+            docs[name] = None
+    content = {n: d.text if d else "" for n, d in docs.items()}
     store = Execution(db)
     if not dev:
         if not r.head:
@@ -229,9 +239,7 @@ async def work(
     if dev:
         ctx.authorize("patch")
         extra = {"files": content, "feedback": row.feedback if r.corrections else None}
-        instruction = (
-            "Return one existing file path and its full replacement for this ticket."
-        )
+        instruction = "Return one supplied file path and its full replacement for this ticket. An empty file may be created."
     else:
         ctx.authorize("diff")
         ctx.authorize("check")

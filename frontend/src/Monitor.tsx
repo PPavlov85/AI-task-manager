@@ -92,6 +92,28 @@ export default function Monitor({
       project.github.owner +
       "/" +
       project.github.repository;
+  async function startPlan(revision: number) {
+    if (!ready.current || pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    setNotice("");
+    try {
+      await api(path + "/plans/" + revision + "/start", {
+        method: "POST",
+        headers: { "X-CSRF-Token": csrf },
+      });
+    } catch (e) {
+      if (e instanceof Failure && e.status === 401) logout.current();
+      else
+        setNotice(
+          "Could not confirm startup. Review the current plan and worker status.",
+        );
+    } finally {
+      refresh.current();
+      pending.current = false;
+      setBusy(false);
+    }
+  }
   async function send(action: Action) {
     if (!r || !ready.current || pending.current) return;
     pending.current = true;
@@ -290,10 +312,18 @@ export default function Monitor({
                 )}
               </>
             ) : (
-              <p>
-                No ticket running. Execution starts after plan approval and
-                publication.
-              </p>
+              <>
+                <p>{data.idle_reason ?? "No ticket running."}</p>
+                {data.start_revision && (
+                  <button
+                    className="primary"
+                    disabled={!fresh || busy}
+                    onClick={() => startPlan(data.start_revision!)}
+                  >
+                    Start execution
+                  </button>
+                )}
+              </>
             )}
           </section>
           <section>

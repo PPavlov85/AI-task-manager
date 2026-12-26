@@ -304,6 +304,11 @@ def create_app(
     base = PREFIX + "/projects/{project_id}"
     plan_path = base + "/plans/{revision}"
 
+    @app.post(plan_path + "/start")
+    async def start_plan(project_id: ProjectId, revision: Revision) -> dict[str, bool]:
+        await monitor.start_plan(db, project_id, revision)
+        return {"started": True}
+
     @app.get(base + "/monitor", response_model=monitor.Monitor)
     async def execution_status(project_id: ProjectId) -> dict[str, Any]:
         return await monitor.snapshot(db, project_id)

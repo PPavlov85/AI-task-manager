@@ -129,6 +129,16 @@ def read(root: Path, name: str) -> Document:
         return load(fd, leaf)[0]
 
 
+def create(root: Path, name: str, replacement: str) -> None:
+    updated = document(replacement.encode())
+    with parent(root, name) as (fd, leaf):
+        handle = os.open(
+            leaf, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=fd
+        )
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(updated.text.encode())
+
+
 def patch(root: Path, name: str, expected: str, replacement: str) -> Document:
     if len(replacement) > LIMIT:
         raise ValueError("patch exceeds byte limit")
@@ -170,6 +180,12 @@ def patch(root: Path, name: str, expected: str, replacement: str) -> Document:
 def diff(root: Path, base: str, name: str) -> str:
     current = read(root, name)
     blob = f"{base}:{name}"
+    if not git(root, "--literal-pathspecs", "ls-tree", "-z", base, "--", name):
+        return "".join(
+            difflib.unified_diff(
+                [], current.text.splitlines(True), "/dev/null", "b/" + name
+            )
+        )
     if int(git(root, "cat-file", "-s", blob)) > LIMIT:
         raise ValueError("base file exceeds byte limit")
     original = document(git(root, "cat-file", "blob", blob))

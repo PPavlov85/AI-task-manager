@@ -69,6 +69,8 @@ class RunView(BaseModel):
 
 
 class Monitor(BaseModel):
+    start_revision: int | None = None
+    idle_reason: str | None = None
     timeline: list[Activity]
     known: str | None
     unknown: int
@@ -155,6 +157,49 @@ async def snapshot(db: AsyncEngine, project: int) -> dict[str, Any]:
             )
         ).one_or_none()
         if not row:
+            setup = (
+                await c.execute(
+                    text("""
+              SELECT v.revision,v.status,j.state,w.project_id,w.stopped,w.started,w.pending,
+                p.spending_cents,p.role_policy FROM projects p
+              LEFT JOIN plan_revisions v ON p.id=v.project_id
+              LEFT JOIN publication_jobs j ON j.project_id=p.id AND j.revision=v.revision
+              LEFT JOIN worker_limits w ON w.project_id=p.id
+              WHERE p.id=:p ORDER BY v.revision DESC LIMIT 1"""),
+                    params,
+                )
+            ).one()
+            if setup.status != "approved":
+                result["idle_reason"] = "Approve a plan in Manager & plan to begin."
+            elif setup.state != "done":
+                result["idle_reason"] = (
+                    "Waiting for GitHub publication. Check the publication status in Manager & plan."
+                )
+            elif not setup.project_id or not setup.role_policy:
+                result["idle_reason"] = (
+                    "Tickets published. Configure worker permissions, checks and limits on the server to enable execution."
+                )
+            elif not setup.spending_cents:
+                result["idle_reason"] = (
+                    "Set a positive spending threshold in Settings to enable execution."
+                )
+            elif (
+                setup.stopped == "awaiting_start"
+                and not setup.pending
+                and not setup.started
+            ):
+                result["start_revision"] = setup.revision
+                result["idle_reason"] = (
+                    "Tickets published. Start the approved plan to run Developer and QA using the project budget."
+                )
+            elif setup.stopped or setup.pending:
+                result["idle_reason"] = (
+                    "Worker stopped. Check worker limits and unresolved provider requests."
+                )
+            else:
+                result["idle_reason"] = (
+                    "Waiting for the worker to claim the first ticket. Check worker connectivity if this continues."
+                )
             return result
         checks = (
             await c.execute(
@@ -310,3 +355,24 @@ async def act(
                 expected=r,
             )
     return receipt
+
+
+async def start_plan(db: AsyncEngine, project: int, revision: int) -> None:
+    async with db.begin() as c:
+        if not await c.scalar(
+            text("""
+            UPDATE worker_limits w SET stopped=NULL FROM projects p
+            JOIN plan_revisions v ON v.project_id=p.id
+            JOIN publication_jobs j ON j.project_id=p.id AND j.revision=v.revision
+            WHERE w.project_id=p.id AND p.id=:p AND v.revision=:r
+            AND w.stopped='awaiting_start' AND w.started IS NULL AND w.pending IS NULL
+            AND p.github IS NOT NULL AND p.spending_cents>0 AND p.role_policy ? 'checks'
+            AND v.status='approved' AND j.state='done'
+            AND v.revision=(SELECT max(revision) FROM plan_revisions WHERE project_id=p.id)
+            AND (SELECT approved FROM approvals WHERE project_id=p.id AND revision=v.revision
+                 AND run_id IS NULL ORDER BY id DESC LIMIT 1) IS TRUE
+            AND NOT EXISTS(SELECT FROM ticket_runs WHERE project_id=p.id)
+            RETURNING w.project_id"""),
+            {"p": project, "r": revision},
+        ):
+            raise Conflict
