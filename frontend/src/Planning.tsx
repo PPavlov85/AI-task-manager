@@ -17,6 +17,33 @@ type View = Schema["PlanningView"];
 type Ticket = Schema["Ticket"];
 type Props = { project: Schema["Project"]; csrf: string; expire: () => void };
 const managerErrors: Record<string, string> = {
+  manager_interrupted:
+    "An earlier request was interrupted. Check OpenRouter activity for charges before clearing it.",
+  manager_save:
+    "The Manager reply could not be saved. Check OpenRouter activity before sending again.",
+  manager_abandoned:
+    "The interrupted request was cleared. You can send your message again.",
+  provider_timeout:
+    "OpenRouter timed out. Check activity before resending because the request may have been billed.",
+  provider_invalid:
+    "OpenRouter returned an unexpected response. Check activity before trying again.",
+  provider_empty: "OpenRouter returned an empty reply. Try a shorter question.",
+  reply_filtered:
+    "The reply was withheld because it may contain a credential. Ask for a reply without credentials.",
+  key_check:
+    "Could not verify the OpenRouter key. Check connectivity and try again.",
+  openrouter_400:
+    "OpenRouter rejected the request (400). Try a shorter message or check model settings.",
+  openrouter_401:
+    "OpenRouter rejected the API key (401). Check the server key.",
+  openrouter_402:
+    "OpenRouter reported insufficient credit (402). Check the balance and key limit.",
+  openrouter_403:
+    "OpenRouter denied access (403). Check model permissions and provider policies.",
+  openrouter_404:
+    "OpenRouter found no matching endpoint (404). Check model availability and privacy settings.",
+  openrouter_429:
+    "OpenRouter rate limit reached (429). Wait before trying again.",
   manager_pending:
     "An earlier Manager request is pending. Refresh the conversation. If it stays pending, check its provider activity.",
   project_budget:
@@ -60,6 +87,25 @@ export default function Planning({ project, csrf, expire }: Props) {
       reload((x) => x + 1);
     }
   }
+  async function recoverDiscussion() {
+    setBusy(true);
+    try {
+      await api(base + "/discussion/recover", {
+        method: "POST",
+        headers: { "X-CSRF-Token": csrf },
+      });
+      key.current.data = "";
+      setError("");
+    } catch (err) {
+      if (err instanceof Failure && err.status === 401) expire();
+      else
+        setError(
+          "Could not clear this request. Reload the conversation and check its status.",
+        );
+    } finally {
+      setBusy(false);
+    }
+  }
   async function command(
     action: Action,
     version: number,
@@ -95,6 +141,23 @@ export default function Planning({ project, csrf, expire }: Props) {
         expire();
         return;
       }
+      if (
+        action === "discussion" &&
+        err instanceof Failure &&
+        err.status === 503
+      ) {
+        key.current.data = "";
+        const status = /^openrouter_([45]\d{2})$/.exec(err.message);
+        setError(
+          managerErrors[err.message] ??
+            (status
+              ? "OpenRouter returned error " +
+                status[1] +
+                ". Check provider activity before retrying."
+              : "Manager unavailable. Check the server configuration."),
+        );
+        return;
+      }
       if (err instanceof Failure && err.status === 409) setConflict(true);
       else
         setError(
@@ -107,7 +170,9 @@ export default function Planning({ project, csrf, expire }: Props) {
                   ? "Remove the cycle in the ticket dependencies."
                   : "Check ticket descriptions, acceptance checks and dependencies."
                 : "Check your message and keep it within 2,048 characters."
-              : "Could not confirm the change. Retry or reload the plan.",
+              : action === "discussion"
+                ? "The app could not confirm the Manager response. Refresh the conversation and check OpenRouter activity before resending."
+                : "Could not confirm the change. Retry or reload the plan.",
         );
     } finally {
       setBusy(false);
@@ -128,7 +193,19 @@ export default function Planning({ project, csrf, expire }: Props) {
           <button onClick={() => void refresh()}>Retry</button>
         </div>
       )}
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <div
+          role="alert"
+          ref={(node) => node?.scrollIntoView?.({ block: "nearest" })}
+        >
+          {error}
+          {error === managerErrors.manager_interrupted && (
+            <button disabled={busy} onClick={recoverDiscussion}>
+              Clear interrupted request
+            </button>
+          )}
+        </div>
+      )}
       {query.data && (
         <Review
           key={generation}

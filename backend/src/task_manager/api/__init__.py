@@ -20,7 +20,7 @@ from starlette.middleware.base import RequestResponseEndpoint
 from task_manager.adapters.agents.planning import OfflinePlanning
 from task_manager.adapters.github import PreflightError, Target, preflight
 from task_manager.adapters.postgres import development_engine, events, monitor
-from task_manager.adapters.postgres.discussion import Discuss, discuss
+from task_manager.adapters.postgres.discussion import Discuss, discuss, recover
 from task_manager.adapters.postgres.planning import command, read, workspace
 from task_manager.adapters.postgres.projects import (
     Conflict,
@@ -320,6 +320,11 @@ def create_app(
     @app.get(base + "/planning", response_model=PlanningView)
     async def planning(project_id: ProjectId) -> dict[str, Any]:
         return {**await workspace(db, project_id), "discussion": discussion is not None}
+
+    @app.post(base + "/discussion/recover")
+    async def recover_discussion(project_id: ProjectId) -> dict[str, bool]:
+        await recover(db, project_id)
+        return {"recovered": True}
 
     @app.post(base + "/discussion")
     async def conversation(project_id: ProjectId, key: Key, body: Message) -> Response:
