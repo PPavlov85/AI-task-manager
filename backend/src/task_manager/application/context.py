@@ -1,5 +1,7 @@
 """Build role inputs only from approved, project-scoped records."""
 
+import base64
+import binascii
 import json
 import re
 from dataclasses import dataclass
@@ -36,12 +38,28 @@ TOOLS = {
 }
 MAX_BYTES = 16384
 SECRET = re.compile(
-    r"(?i)sk-(?:or-|proj-)?[\w-]{6,}|gh[pousr]_|github_pat_|AKIA[A-Z0-9]{16}|-----BEGIN .*PRIVATE KEY|\b(?:bearer|basic)\s+\S+|://[^/\s]+@|(?:password|passwd|secret|token|api[_-]?key|authorization|credential)[\"']?\s*[:=]|eyJ[\w-]+\.[\w-]+\."
+    r"(?i)(?:sk-(?:or-|proj-)|(?<![a-z0-9])sk-)[\w-]{6,}|gh[pousr]_|github_pat_|AKIA[A-Z0-9]{16}|-----BEGIN .*PRIVATE KEY|\bbearer\s+\S+|://[^/\s]+@|(?:password|passwd|secret|token|api[_-]?key|authorization|credential)[\"']?\s*[:=]|eyJ[\w-]+\.[\w-]+\."
 )
+BASIC_AUTH = re.compile(r"(?i)\bbasic\s+([a-z0-9+/\-_]+={0,2})")
+
+
+def _basic_auth(value: str) -> bool:
+    # HTTP Basic encodes user:password. Ordinary prose also uses "basic".
+    for match in BASIC_AUTH.finditer(value):
+        try:
+            if b":" in base64.urlsafe_b64decode(match[1] + "==="):
+                return True
+        except binascii.Error:
+            continue
+    return False
 
 
 def safe(value: str) -> str:
-    if SECRET.search(value.replace('\\"', '"')) or "\x00" in value:
+    if (
+        SECRET.search(value.replace('\\"', '"'))
+        or _basic_auth(value)
+        or "\x00" in value
+    ):
         raise ValueError("sensitive content excluded")
     return value
 

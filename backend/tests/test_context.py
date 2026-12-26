@@ -74,6 +74,13 @@ def test_sensitive_paths(name: str) -> None:
     [
         "api_key=example",
         "Authorization: Bearer synthetic",
+        "Authorization: Basic placeholder",
+        "Basic dXNlcjpwYXNz",
+        "basic YTpiYw==",
+        "BASIC YTpiYw",
+        "Bearer synthetic",
+        "key is sk-or-synthetic",
+        "prefixsk-or-synthetic",
         "postgres://user:pass@localhost",
         "-----BEGIN PRIVATE KEY-----",
         "password: fake",
@@ -83,6 +90,19 @@ def test_sensitive_content(value: str) -> None:
     with pytest.raises(ValueError, match="sensitive") as error:
         safe(value)
     assert value not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "yes, thats it",
+        "Build a basic calculator.",
+        "Basic input validation",
+        "ai-task-manager",
+    ],
+)
+def test_ordinary_manager_language(message: str) -> None:
+    assert safe(message) == message
 
 
 def test_access_only_narrows_and_version_drift_stops() -> None:
