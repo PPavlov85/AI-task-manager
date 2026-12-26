@@ -218,7 +218,11 @@ it("generates from saved turns with an empty composer", async () => {
     tickets: [],
     status: null,
   });
-  await user.click(await screen.findByText("Generate plan from conversation"));
+  const generate = await screen.findByRole("button", {
+    name: "Generate plan from conversation",
+  });
+  expect(generate).toHaveClass("primary");
+  await user.click(generate);
   expect(send).toHaveBeenCalledWith(
     "/api/v1/projects/1/plans/generate",
     expect.objectContaining({

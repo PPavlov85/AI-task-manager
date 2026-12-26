@@ -423,6 +423,7 @@ function Review({
             </button>
             {view.discussion && (
               <button
+                className="primary"
                 type="button"
                 disabled={
                   locked ||
@@ -441,6 +442,7 @@ function Review({
                     act("generate");
                 }}
               >
+                <ClipboardList aria-hidden="true" />
                 Generate plan from conversation
               </button>
             )}
