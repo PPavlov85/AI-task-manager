@@ -166,6 +166,15 @@ async def snapshot(db: AsyncEngine, project: int) -> dict[str, Any]:
                 params,
             )
         ).one_or_none()
+        if (not row or row.released_at is not None) and await c.scalar(
+            text("SELECT stopped='budget' FROM worker_limits WHERE project_id=:p"),
+            params,
+        ):
+            result["idle_reason"] = (
+                "Execution paused. Open Settings → Worker limits to review usage, "
+                "increase exhausted limits and choose Save and resume."
+            )
+            return result
         if not row:
             setup = (
                 await c.execute(

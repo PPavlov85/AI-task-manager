@@ -442,3 +442,27 @@ footer .deleteProject {
 footer .deleteProject:hover {
   background: #fff1ef;
 }
+.workerLimits .grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  margin: 20px 0;
+}
+.workerLimits label small {
+  display: block;
+  margin-top: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.workerLimits .exhausted {
+  color: #a43431;
+}
+.limitActions {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.refreshLimits {
+  margin-top: 12px;
+  border: none;
+  color: var(--purple);
+  padding: 6px 0;
+  font-size: 13px;
+}

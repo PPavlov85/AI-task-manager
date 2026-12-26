@@ -2444,6 +2444,51 @@ async def autorun_scenario(url: URL, root: Path, patch: pytest.MonkeyPatch) -> N
         with pytest.raises(ValueError):
             await reconcile_charge(db, pending, Decimal(".002"))
         assert await autorun.ready(db) == []
+        from task_manager.adapters.postgres.worker_settings import Change, change, read
+
+        async def edit_limits(project: int, resume: bool) -> Change:
+            async with db.connect() as conn:
+                current_limits = await read(conn, project)
+            assert current_limits
+            return Change(
+                version=current_limits.version,
+                request_limit=20,
+                tool_limit=80,
+                seconds_limit=240,
+                resume=resume,
+            )
+
+        from task_manager.adapters.postgres.monitor import snapshot as worker_snapshot
+
+        assert "Worker limits" in (await worker_snapshot(db, 5))["idle_reason"]
+        for blocked in (3, 6):
+            with pytest.raises(Conflict):
+                await change(db, blocked, await edit_limits(blocked, True))
+        edit = await edit_limits(4, False)
+        saved_limits = await change(db, 4, edit)
+        assert (
+            saved_limits.budget_stop
+            and saved_limits.tools == 1
+            and saved_limits.requests == 1
+        )
+        with pytest.raises(Conflict):
+            await change(db, 4, edit)
+        with pytest.raises(Conflict):
+            await change(
+                db,
+                4,
+                edit.model_copy(
+                    update={
+                        "version": saved_limits.version,
+                        "tool_limit": 1,
+                        "resume": True,
+                    }
+                ),
+            )
+        for project in (4, 5):
+            resumed = await change(db, project, await edit_limits(project, True))
+            assert not resumed.budget_stop
+        assert set(await autorun.ready(db)) == {4, 5}
     finally:
         await db.dispose()
 
