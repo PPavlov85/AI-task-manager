@@ -11,18 +11,21 @@ import httpx
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from task_manager.adapters.postgres.planning import workspace
+from task_manager.adapters.postgres.planning import draft, workspace
 from task_manager.adapters.postgres.projects import Conflict, remember, replay
 from task_manager.application.context import MAX_BYTES, Usage, digest, encode, safe
-from task_manager.application.planning import DiscussionDenied, Message
+from task_manager.application.planning import DiscussionDenied, Edit, Message, Version
 
 Discuss = Callable[[int, str], Awaitable[tuple[str, Usage]]]
 
 
 async def discuss(
-    db: AsyncEngine, project: int, key: str, body: Message, reply: Discuss
+    db: AsyncEngine, project: int, key: str, body: Version, reply: Discuss
 ) -> dict[str, Any]:
-    fp = digest(encode(["discussion", project, body.model_dump()]))
+    generate = not isinstance(body, Message)
+    fp = digest(
+        encode(["generate" if generate else "discussion", project, body.model_dump()])
+    )
     view = await workspace(db, project)
     params = {"p": project, "v": body.expected_version, "k": key}
     async with db.begin() as c:
@@ -51,13 +54,18 @@ async def discuss(
                 raise DiscussionDenied("manager_interrupted")
             raise DiscussionDenied("manager_pending")
         # Screen conversation content separately from verified GitHub identifiers.
+        if generate and not view["turns"]:
+            raise DiscussionDenied("conversation_empty")
         conversation = {
+            "generate_plan": generate,
             "project_id": project,
             "revision": view["revision"],
             "status": view["status"],
             "tickets": view["tickets"],
-            "history": view["turns"][-8:],
-            "message": body.message,
+            "history": view["turns"] if generate else view["turns"][-8:],
+            "message": body.message
+            if isinstance(body, Message)
+            else "Generate the agreed plan.",
         }
         safe(encode(conversation))
         payload = encode(
@@ -128,10 +136,11 @@ async def save_reply(
     db: AsyncEngine,
     params: dict[str, Any],
     view: dict[str, Any],
-    body: Message,
+    body: Version,
     answer: str,
     u: Usage,
 ) -> dict[str, Any]:
+    plan = None
     failure = None
     if u.cost_usd is None:
         failure = "cost_unknown"
@@ -142,6 +151,18 @@ async def save_reply(
             safe(answer)
         except ValueError:
             failure = "reply_filtered"
+    if not failure and not isinstance(body, Message):
+        try:
+            plan = Edit(
+                expected_version=body.expected_version,
+                tickets=json.loads(answer)["tickets"],
+            )
+            if any(
+                ticket.ticket_id != f"T{i}" for i, ticket in enumerate(plan.tickets, 1)
+            ):
+                raise ValueError
+        except (ValueError, KeyError, TypeError):
+            failure = "plan_invalid"
     async with db.begin() as c:
         await c.execute(
             text("""INSERT INTO provider_usage(project_id,revision,role,model,input_tokens,output_tokens,cost_usd,elapsed_ms,retries,request_id)
@@ -158,7 +179,11 @@ async def save_reply(
                 params,
             )
             result = {"version": version}
-            if version:
+            if version and plan:
+                revision = (view["revision"] or 0) + 1
+                await draft(c, params["p"], revision, plan.tickets)
+                result["revision"] = revision
+            elif version and isinstance(body, Message):
                 await c.execute(
                     text("""INSERT INTO manager_threads(project_id,turns) VALUES(:p,CAST(:turn AS jsonb))
                 ON CONFLICT(project_id) DO UPDATE SET turns=manager_threads.turns || excluded.turns"""),

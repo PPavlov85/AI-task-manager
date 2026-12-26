@@ -17,6 +17,9 @@ type View = Schema["PlanningView"];
 type Ticket = Schema["Ticket"];
 type Props = { project: Schema["Project"]; csrf: string; expire: () => void };
 const managerErrors: Record<string, string> = {
+  plan_invalid:
+    "The Manager returned an invalid ticket plan. Clarify the tickets and dependencies, then generate again.",
+  conversation_empty: "Discuss the requirements with the Manager first.",
   manager_interrupted:
     "An earlier request was interrupted. Check OpenRouter activity for charges before clearing it.",
   manager_save:
@@ -59,7 +62,8 @@ const managerErrors: Record<string, string> = {
   cost_unknown:
     "OpenRouter returned no confirmed cost. Check provider activity before retrying.",
 };
-type Action = "discussion" | "message" | "edit" | "approve" | "refuse";
+type Action =
+  "generate" | "discussion" | "message" | "edit" | "approve" | "refuse";
 
 export default function Planning({ project, csrf, expire }: Props) {
   const base = "projects/" + project.id;
@@ -117,11 +121,13 @@ export default function Planning({ project, csrf, expire }: Props) {
     setError("");
     const path =
       base +
-      (action === "discussion"
-        ? "/discussion"
-        : action === "message"
-          ? "/messages"
-          : "/plans/" + revision + (action === "edit" ? "" : "/" + action));
+      (action === "generate"
+        ? "/plans/generate"
+        : action === "discussion"
+          ? "/discussion"
+          : action === "message"
+            ? "/messages"
+            : "/plans/" + revision + (action === "edit" ? "" : "/" + action));
     const body = JSON.stringify({ ...payload, expected_version: version });
     if (key.current.data !== path + body)
       key.current = { data: path + body, id: crypto.randomUUID() };
@@ -142,7 +148,7 @@ export default function Planning({ project, csrf, expire }: Props) {
         return;
       }
       if (
-        action === "discussion" &&
+        (action === "discussion" || action === "generate") &&
         err instanceof Failure &&
         err.status === 503
       ) {
@@ -357,7 +363,7 @@ function Review({
             </label>
             <small>
               {view.discussion
-                ? "Ask about this project or its tickets. Chat uses OpenRouter and leaves the plan unchanged."
+                ? "Send your requirements first. Generate a draft from the saved chat using OpenRouter, then review it before approval."
                 : "Offline planner · Each message creates a new draft."}
             </small>
             <button
@@ -370,17 +376,20 @@ function Review({
             {view.discussion && (
               <button
                 type="button"
-                disabled={locked || !!editing || !message.trim()}
+                disabled={
+                  locked || !!editing || !turns.length || !!message.trim()
+                }
                 onClick={() => {
                   if (
+                    !revision ||
                     window.confirm(
-                      "Replace the current plan with a new draft from these lines? This pauses pending publication.",
+                      "Replace this plan with a new draft from the saved conversation? This pauses pending publication.",
                     )
                   )
-                    act("message", { message: message.trim() });
+                    act("generate");
                 }}
               >
-                Draft replacement from lines
+                Generate plan from conversation
               </button>
             )}
           </form>
