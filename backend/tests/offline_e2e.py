@@ -366,8 +366,6 @@ async def register(p: Page, n: str, patch: pytest.MonkeyPatch, db: AsyncEngine) 
         await p.get_by_label("Merge mode").select_option("automatic")
     await p.get_by_label("Spending threshold").fill("0.01" if n == "delta" else "1")
     await p.get_by_text("Create project").click()
-    await p.get_by_text("Edit project").wait_for()
-    await p.get_by_role("button", name=n, exact=True).click()
     await p.get_by_text("No plan yet").wait_for()
     msg = n + " fix addition"
     if n == "alpha":

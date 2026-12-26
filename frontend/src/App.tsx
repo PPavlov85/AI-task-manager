@@ -311,6 +311,7 @@ export default function App() {
                     (old) => [...(old ?? []).filter((x) => x.id !== p.id), p],
                   );
                   select(p.id);
+                  if (!current) setView("plan");
                 }}
               />
             )}
