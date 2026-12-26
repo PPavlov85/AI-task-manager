@@ -1370,7 +1370,7 @@ async def publication_scenario(url: URL, cut: str) -> None:
 
             from task_manager.adapters.postgres.discussion import discuss
             from task_manager.application.context import Usage
-            from task_manager.application.planning import Message
+            from task_manager.application.planning import Message, Version
 
             async with db.begin() as c:
                 await c.execute(
@@ -1423,6 +1423,30 @@ async def publication_scenario(url: URL, cut: str) -> None:
                 after["tickets"] == updated["tickets"]
                 and after["turns"][-1]["manager"] == "Try a keypad"
             )
+
+            async def generate(project: int, payload: str) -> tuple[str, Usage]:
+                assert "Try a keypad" in payload
+                calls.append(project)
+                return (
+                    '{"tickets":[{"ticket_id":"T1","description":"Add keypad","acceptance_criteria":["Keys enter digits"],"dependencies":[]}]}',
+                    Usage("manager", "test", 1, 2, Decimal(".001"), 1, 0, None),
+                )
+
+            for _ in range(2):
+                await discuss(
+                    db,
+                    1,
+                    "generate",
+                    Version(expected_version=after["version"]),
+                    generate,
+                )
+            generated = await workspace(db, 1)
+            assert calls == [1, 1]
+            assert generated["status"] == "draft" and generated["revision"] == 3
+            assert generated["turns"] == after["turns"]
+            assert generated["tickets"][0]["acceptance_criteria"] == [
+                "Keys enter digits"
+            ]
     finally:
         await db.dispose()
 

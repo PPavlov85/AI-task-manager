@@ -209,3 +209,20 @@ it("sends discussion separately from a replacement plan", async () => {
   );
   expect(screen.getByText("Revision 1")).toBeVisible();
 });
+it("generates from saved turns with an empty composer", async () => {
+  const { send, user } = open({
+    ...draft,
+    discussion: true,
+    revision: null,
+    tickets: [],
+    status: null,
+  });
+  await user.click(await screen.findByText("Generate plan from conversation"));
+  expect(send).toHaveBeenCalledWith(
+    "/api/v1/projects/1/plans/generate",
+    expect.objectContaining({
+      method: "POST",
+      body: JSON.stringify({ expected_version: 2 }),
+    }),
+  );
+});

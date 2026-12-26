@@ -326,8 +326,15 @@ def create_app(
         await recover(db, project_id)
         return {"recovered": True}
 
+    @app.post(base + "/plans/generate")
+    async def generate_plan(project_id: ProjectId, key: Key, body: Version) -> Response:
+        return await manager_request(project_id, key, body)
+
     @app.post(base + "/discussion")
     async def conversation(project_id: ProjectId, key: Key, body: Message) -> Response:
+        return await manager_request(project_id, key, body)
+
+    async def manager_request(project_id: int, key: str, body: Version) -> Response:
         if discussion is None:
             return error(503)
         try:
