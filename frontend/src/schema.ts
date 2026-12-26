@@ -144,6 +144,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/ticket-updates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ticket Updates */
+        post: operations["ticket_updates_api_v1_projects__project_id__ticket_updates_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/interface/{choice}": {
         parameters: {
             query?: never;
@@ -440,6 +457,8 @@ export interface components {
         };
         /** PlanningView */
         PlanningView: {
+            /** Updates */
+            updates?: components["schemas"]["Ticket"][] | null;
             /**
              * Needs Interface
              * @default false
@@ -1008,6 +1027,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PlanningView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ticket_updates_api_v1_projects__project_id__ticket_updates_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Version"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

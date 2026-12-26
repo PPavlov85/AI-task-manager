@@ -318,7 +318,7 @@ export default function Monitor({
                 <p>{data.idle_reason ?? "No ticket running."}</p>
                 {data.needs_interface && (
                   <button className="primary" onClick={openManager}>
-                    Answer in Manager &amp; plan
+                    Open Manager &amp; plan
                   </button>
                 )}
                 {data.start_revision && (

@@ -63,6 +63,7 @@ const managerErrors: Record<string, string> = {
     "OpenRouter returned no confirmed cost. Check provider activity before retrying.",
 };
 type Action =
+  | "sync"
   | "browser"
   | "desktop"
   | "generate"
@@ -128,15 +129,19 @@ export default function Planning({ project, csrf, expire }: Props) {
     setError("");
     const path =
       base +
-      (action === "browser" || action === "desktop"
-        ? "/interface/" + action
-        : action === "generate"
-          ? "/plans/generate"
-          : action === "discussion"
-            ? "/discussion"
-            : action === "message"
-              ? "/messages"
-              : "/plans/" + revision + (action === "edit" ? "" : "/" + action));
+      (action === "sync"
+        ? "/ticket-updates"
+        : action === "browser" || action === "desktop"
+          ? "/interface/" + action
+          : action === "generate"
+            ? "/plans/generate"
+            : action === "discussion"
+              ? "/discussion"
+              : action === "message"
+                ? "/messages"
+                : "/plans/" +
+                  revision +
+                  (action === "edit" ? "" : "/" + action));
     const body = JSON.stringify({ ...payload, expected_version: version });
     if (key.current.data !== path + body)
       key.current = { data: path + body, id: crypto.randomUUID() };
@@ -170,6 +175,17 @@ export default function Planning({ project, csrf, expire }: Props) {
                 status[1] +
                 ". Check provider activity before retrying."
               : "Manager unavailable. Check the server configuration."),
+        );
+        return;
+      }
+      if (
+        action === "sync" &&
+        !(err instanceof Failure && err.status === 409)
+      ) {
+        setError(
+          err instanceof Failure && err.message === "issue_changed"
+            ? "A GitHub issue changed. Compare its text with the approved plan before retrying."
+            : "GitHub sync incomplete. Check access and retry. Execution is paused.",
         );
         return;
       }
@@ -409,7 +425,11 @@ function Review({
               <button
                 type="button"
                 disabled={
-                  locked || !!editing || !turns.length || !!message.trim()
+                  locked ||
+                  !!view.updates ||
+                  !!editing ||
+                  !turns.length ||
+                  !!message.trim()
                 }
                 onClick={() => {
                   if (
@@ -474,6 +494,13 @@ function Review({
                     </p>
                   )}
                 </div>
+              )}
+              {view.updates && (
+                <p className="warning">
+                  Review the highlighted additions for all tickets. Approval
+                  updates the existing GitHub issues and creates a new plan
+                  revision. Start execution separately.
+                </p>
               )}
               <fieldset disabled={locked}>
                 {(editing ?? tickets).map((ticket, i) => {
@@ -568,11 +595,27 @@ function Review({
                       ) : (
                         <>
                           <h3>{ticket.description}</h3>
+                          {view.updates?.[i] && (
+                            <p>
+                              <mark>
+                                {view.updates[i].description.slice(
+                                  ticket.description.length,
+                                )}
+                              </mark>
+                            </p>
+                          )}
                           <small>Acceptance checks</small>
                           <ul>
                             {ticket.acceptance_criteria.map((criterion, j) => (
                               <li key={j}>{criterion}</li>
                             ))}
+                            {view.updates?.[i]?.acceptance_criteria
+                              .slice(ticket.acceptance_criteria.length)
+                              .map((text) => (
+                                <li key={text}>
+                                  <mark>{text}</mark>
+                                </li>
+                              ))}
                           </ul>
                           <p>
                             Depends on{" "}
@@ -584,7 +627,11 @@ function Review({
                     </article>
                   );
                 })}
-                {editing ? (
+                {view.updates ? (
+                  <button className="primary" onClick={() => act("sync")}>
+                    {busy ? "Syncing…" : "Approve changes and sync GitHub"}
+                  </button>
+                ) : editing ? (
                   <div className="actions">
                     <button onClick={() => edit(null)}>Cancel</button>
                     <button

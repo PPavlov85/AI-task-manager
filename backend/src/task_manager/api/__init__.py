@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path as FilePath
 from typing import Annotated, Any, Literal
 
+import httpx
 import uvicorn
 from fastapi import FastAPI, Header, Path, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -19,9 +20,11 @@ from starlette.middleware.base import RequestResponseEndpoint
 
 from task_manager.adapters.agents.planning import OfflinePlanning
 from task_manager.adapters.github import PreflightError, Target, preflight
+from task_manager.adapters.github.ticket_updates import IssueChanged
 from task_manager.adapters.postgres import development_engine, events, monitor
 from task_manager.adapters.postgres.discussion import Discuss, discuss, recover
 from task_manager.adapters.postgres.planning import (
+    approve_updates,
     choose_interface,
     command,
     read,
@@ -137,6 +140,7 @@ class ReviewTicket(Ticket):
 
 
 class PlanningView(BaseModel):
+    updates: list[Ticket] | None = None
     needs_interface: bool = False
     discussion: bool = False
     version: int
@@ -331,6 +335,33 @@ def create_app(
     @app.get(base + "/planning", response_model=PlanningView)
     async def planning(project_id: ProjectId) -> dict[str, Any]:
         return {**await workspace(db, project_id), "discussion": discussion is not None}
+
+    @app.post(base + "/ticket-updates")
+    async def ticket_updates(project_id: ProjectId, body: Version) -> Response:
+        view = await workspace(db, project_id)
+        if not view.get("updates") or not view["github"]:
+            raise Conflict
+        variable = (
+            "TASK_MANAGER_GITHUB_INSTALLATION_TOKEN"
+            if view["github"].get("owner_type") == "organization"
+            else "TASK_MANAGER_GITHUB_USER_TOKEN"
+        )
+        token = os.environ.get(variable)
+        if not token:
+            return error(503)
+        try:
+            async with httpx.AsyncClient(
+                base_url="https://api.github.com",
+                headers={"Authorization": "Bearer " + token},
+                timeout=12,
+                trust_env=False,
+            ) as client:
+                await approve_updates(db, project_id, body.expected_version, client)
+        except IssueChanged:
+            return JSONResponse({"detail": "issue_changed"}, status_code=422)
+        except (httpx.HTTPError, ValueError):
+            return error(503)
+        return JSONResponse({"synced": True})
 
     @app.post(base + "/interface/{choice}")
     async def set_interface(
