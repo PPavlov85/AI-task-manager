@@ -8,7 +8,7 @@ from time import monotonic
 import httpx
 from pydantic import SecretStr
 
-from task_manager.adapters.github.board import count_issues
+from task_manager.adapters.github.board_issues import count_issues
 from task_manager.application.context import Usage
 from task_manager.application.planning import DiscussionDenied
 

@@ -4,7 +4,7 @@ import json
 import httpx
 import pytest
 
-from task_manager.adapters.github.board import count_issues
+from task_manager.adapters.github.board_issues import count_issues
 
 
 @pytest.mark.parametrize(
