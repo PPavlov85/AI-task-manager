@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
+from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -205,8 +206,21 @@ async def save_reply(
                 question = Clarification.model_validate(response).question
             else:
                 if view.get("keep_tickets"):
-                    if set(response) != {"architecture"}:
+                    if not isinstance(response, dict) or set(response) - {
+                        "architecture",
+                        "tickets",
+                    }:
                         raise ValueError
+                    # Ticket definitions always come from the approved revision.
+                    work = response["architecture"]["work"]
+                    if not isinstance(work, dict):
+                        raise ValueError
+                    for done in view["completed"]:
+                        work.pop(done, None)
+                    if set(work) != {t["ticket_id"] for t in view["tickets"]} - set(
+                        view["completed"]
+                    ):
+                        raise DiscussionDenied("architect_ids")
                     response["tickets"] = [
                         {
                             field: t[field]
@@ -221,8 +235,19 @@ async def save_reply(
                         if t["ticket_id"] not in view["completed"]
                     ]
                 architecture, plan = validate_proposal(response, view)
+        except DiscussionDenied as exc:
+            failure = str(exc)
+        except json.JSONDecodeError:
+            failure = "architect_json"
+        except ValidationError as exc:
+            fields = {e["loc"][-1] for e in exc.errors() if e["loc"]}
+            failure = (
+                "architect_scope"
+                if fields.intersection({"path", "check", "operation"})
+                else "plan_invalid"
+            )
         except (ValueError, KeyError, TypeError):
-            failure = "plan_invalid"
+            failure = "architect_scope" if view.get("keep_tickets") else "plan_invalid"
     async with db.begin() as c:
         await c.execute(
             text("""INSERT INTO provider_usage(project_id,revision,role,model,input_tokens,output_tokens,cost_usd,elapsed_ms,retries,request_id)

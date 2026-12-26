@@ -17,6 +17,12 @@ type View = Schema["PlanningView"];
 type Ticket = Schema["Ticket"];
 type Props = { project: Schema["Project"]; csrf: string; expire: () => void };
 const managerErrors: Record<string, string> = {
+  architect_ids:
+    "The Architect returned the wrong ticket IDs. Ask the Manager to preserve the remaining IDs, then choose Design remaining tickets.",
+  architect_json:
+    "The Architect returned unreadable JSON. Check the Architect model in Settings before retrying.",
+  architect_scope:
+    "The Architect proposed an unsupported file, check or dependency. Discuss one root file per ticket and a matching built-in check with the Manager.",
   architect_empty:
     "No published tickets remain to design. Generate a new plan for additional work.",
   architect_changed:
