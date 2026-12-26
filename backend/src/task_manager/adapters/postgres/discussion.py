@@ -40,19 +40,18 @@ async def discuss(
             {"p": str(project)},
         ):
             raise DiscussionDenied("manager_pending")
-        payload = safe(
-            encode(
-                {
-                    "project_id": project,
-                    "github": view["github"],
-                    "board_id": view["board_id"],
-                    "revision": view["revision"],
-                    "status": view["status"],
-                    "tickets": view["tickets"],
-                    "history": view["turns"][-8:],
-                    "message": body.message,
-                }
-            )
+        # Screen conversation content separately from verified GitHub identifiers.
+        conversation = {
+            "project_id": project,
+            "revision": view["revision"],
+            "status": view["status"],
+            "tickets": view["tickets"],
+            "history": view["turns"][-8:],
+            "message": body.message,
+        }
+        safe(encode(conversation))
+        payload = encode(
+            {**conversation, "github": view["github"], "board_id": view["board_id"]}
         )
         if len(payload.encode()) > MAX_BYTES:
             raise DiscussionDenied("manager_context")
