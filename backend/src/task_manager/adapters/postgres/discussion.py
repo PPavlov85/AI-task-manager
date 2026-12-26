@@ -27,6 +27,8 @@ async def discuss(
         encode(["generate" if generate else "discussion", project, body.model_dump()])
     )
     view = await workspace(db, project)
+    if generate and view.get("review_pending"):
+        raise Conflict
     params = {"p": project, "v": body.expected_version, "k": key}
     async with db.begin() as c:
         previous = await replay(c, key, fp)

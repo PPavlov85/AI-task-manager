@@ -176,6 +176,11 @@ async def snapshot(db: AsyncEngine, project: int) -> dict[str, Any]:
                 result["idle_reason"] = (
                     "Waiting for GitHub publication. Check the publication status in Manager & plan."
                 )
+            elif setup.stopped == "ticket_review":
+                result["needs_interface"] = True
+                result["idle_reason"] = (
+                    "Review and sync the proposed ticket changes in Manager & plan before starting."
+                )
             elif "calculator_options" in setup.role_policy:
                 result["needs_interface"] = True
                 result["idle_reason"] = (

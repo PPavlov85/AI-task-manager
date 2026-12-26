@@ -1357,6 +1357,17 @@ async def publication_scenario(url: URL, cut: str) -> None:
                 await choose_interface(db, 1, question["version"], "desktop")
             with pytest.raises(StartConflict):
                 await start_plan(db, 1, 2)
+            with pytest.raises(StartConflict):
+                await start_plan(db, 1, 1)
+            preview = await workspace(db, 1)
+            assert not preview["ready"] and len(preview["updates"]) == 2
+            assert "index.html" in preview["updates"][0].description
+            async with db.begin() as c:
+                await c.execute(
+                    text(
+                        "UPDATE worker_limits SET stopped='awaiting_start' WHERE project_id=1"
+                    )
+                )
             await start_plan(db, 1, 1)
             with pytest.raises(StartConflict):
                 await start_plan(db, 1, 1)

@@ -1,9 +1,11 @@
 import json
 from typing import Any
 
+import httpx
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from task_manager.adapters.github.ticket_updates import sync_issues
 from task_manager.adapters.postgres.events import record
 from task_manager.adapters.postgres.projects import Conflict, remember, replay
 from task_manager.application.context import Gateway, digest, encode
@@ -33,7 +35,9 @@ async def workspace(db: AsyncEngine, project: int) -> dict[str, Any]:
             (
                 await conn.execute(
                     text("""
-            SELECT p.version,p.github,p.board_id,
+            SELECT p.version,p.github,p.board_id,p.repository_id,
+                   (SELECT stopped='ticket_review' FROM worker_limits WHERE project_id=p.id) review_pending,
+                   p.role_policy->'files' AS files,
                    (p.role_policy ? 'calculator_options') AS needs_interface,coalesce(m.turns,'[]') turns,
                    r.revision,r.status,j.state publication,
                    (SELECT approved FROM approvals WHERE project_id=p.id
@@ -43,7 +47,7 @@ async def workspace(db: AsyncEngine, project: int) -> dict[str, Any]:
                      'acceptance_criteria',t.acceptance_criteria,
                      'dependencies',ARRAY(SELECT requires FROM dependencies d WHERE
                         (d.project_id,d.revision,d.ticket_id)=(t.project_id,t.revision,t.ticket_id) ORDER BY requires),
-                     'issue_number',t.issue_number,
+                     'issue_number',t.issue_number,'issue_node_id',t.issue_node_id,
                      'published',coalesce(t.issue_id>0 AND t.issue_number>0
                         AND t.issue_node_id IS NOT NULL AND trim(t.board_item_id)<>'',false))
                      ORDER BY t.position) FROM tickets t
@@ -63,6 +67,10 @@ async def workspace(db: AsyncEngine, project: int) -> dict[str, Any]:
         if row is None:
             raise Conflict
         result = dict(row)
+        result["issue_nodes"] = {
+            ticket["ticket_id"]: ticket.pop("issue_node_id")
+            for ticket in result["tickets"]
+        }
         result["turns"] = turns(row["turns"])
         result["ready"] = bool(
             row["approved"]
@@ -71,7 +79,109 @@ async def workspace(db: AsyncEngine, project: int) -> dict[str, Any]:
             and row["tickets"]
             and all(ticket["published"] for ticket in row["tickets"])
         )
+        if result["review_pending"] and result["ready"]:
+            result["updates"] = interface_updates(result)
+            result["ready"] = False
         return result
+
+
+def interface_updates(view: dict[str, Any]) -> list[Ticket]:
+    filename, platform, check = {
+        ("index.html",): (
+            "index.html",
+            "HTML, CSS and JavaScript",
+            "Open index.html in a browser and verify",
+        ),
+        ("calculator.py",): (
+            "calculator.py",
+            "Python and Tkinter",
+            "Run python calculator.py and verify",
+        ),
+    }[tuple(view["files"])]
+
+    def extra(ticket: dict[str, Any]) -> str:
+        description = ticket["description"].lower()
+        if "input validation" in description:
+            return (
+                "an empty or invalid input displays an error and prevents calculation."
+            )
+        if "summation logic" in description:
+            return "entering 2.5 and 3 then selecting Calculate displays 5.5."
+        if "result display" in description:
+            return "both labeled inputs, the Calculate button and the result area are visible."
+        return "the behavior described above works in the selected interface."
+
+    return [
+        Ticket(
+            ticket_id=t["ticket_id"],
+            description=f"{t['description']} Implement in {filename} using {platform}.",
+            acceptance_criteria=[*t["acceptance_criteria"], f"{check} {extra(t)}"],
+            dependencies=t["dependencies"],
+        )
+        for t in view["tickets"]
+    ]
+
+
+async def approve_updates(
+    db: AsyncEngine, project: int, version: int, client: httpx.AsyncClient
+) -> None:
+    view = await workspace(db, project)
+    if view["version"] != version or not view.get("updates"):
+        raise Conflict
+    params = {
+        "p": project,
+        "v": version,
+        "old": view["revision"],
+        "r": view["revision"] + 1,
+    }
+    async with db.begin() as c:
+        if not await c.scalar(
+            text("""UPDATE projects SET version=version+1 WHERE id=:p AND version=:v
+            AND NOT EXISTS(SELECT FROM ticket_runs WHERE project_id=:p) RETURNING id"""),
+            params,
+        ):
+            raise Conflict
+        if not await c.scalar(
+            text("""UPDATE worker_limits SET stopped='awaiting_start'
+            WHERE project_id=:p AND stopped='ticket_review' RETURNING project_id"""),
+            params,
+        ):
+            raise Conflict
+        await draft(c, project, params["r"], view["updates"])
+        await c.execute(
+            text("""UPDATE tickets t SET issue_id=o.issue_id,issue_number=o.issue_number,
+            issue_node_id=o.issue_node_id,board_item_id=o.board_item_id,board_status=o.board_status,
+            decisions=o.decisions,selected_files=o.selected_files FROM tickets o
+            WHERE t.project_id=:p AND t.revision=:r AND o.project_id=:p AND o.revision=:old
+            AND t.ticket_id=o.ticket_id"""),
+            params,
+        )
+        await c.execute(
+            text(
+                "UPDATE plan_revisions SET status='approved' WHERE project_id=:p AND revision=:r"
+            ),
+            params,
+        )
+        await c.execute(
+            text(
+                "INSERT INTO approvals(project_id,revision,approved) VALUES(:p,:r,true)"
+            ),
+            params,
+        )
+        await c.execute(
+            text(
+                "INSERT INTO publication_jobs(project_id,revision,state) VALUES(:p,:r,'done')"
+            ),
+            params,
+        )
+        await sync_issues(
+            client,
+            view["repository_id"],
+            [
+                (dict(t, issue_node_id=view["issue_nodes"][t["ticket_id"]]), update)
+                for t, update in zip(view["tickets"], view["updates"], strict=True)
+            ],
+        )
 
 
 async def read(
@@ -189,6 +299,13 @@ async def command(
         previous = await replay(conn, key, fingerprint)
         if previous is not None:
             return previous
+        if await conn.scalar(
+            text(
+                "SELECT 1 FROM worker_limits WHERE project_id=:p AND stopped='ticket_review'"
+            ),
+            params,
+        ):
+            raise Conflict
         version = await conn.scalar(
             text("""UPDATE projects SET version=version+1
             WHERE id=:p AND version=:v RETURNING version"""),
@@ -274,7 +391,7 @@ async def choose_interface(
             encode(
                 [
                     decision,
-                    "Saved for the calculator tickets. Open Execution and choose Start execution when ready.",
+                    "Review the proposed ticket changes below and approve them to update GitHub before starting execution.",
                 ]
             )
         ]
@@ -301,6 +418,12 @@ async def choose_interface(
             params,
         ):
             raise Conflict
+        await conn.execute(
+            text(
+                "UPDATE worker_limits SET stopped='ticket_review' WHERE project_id=:p"
+            ),
+            params,
+        )
         await conn.execute(
             text("""UPDATE tickets SET decisions=decisions || jsonb_build_array(CAST(:decision AS text))
             WHERE project_id=:p AND revision=(SELECT max(revision) FROM plan_revisions WHERE project_id=:p)"""),
