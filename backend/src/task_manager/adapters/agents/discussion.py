@@ -7,6 +7,7 @@ import httpx
 from pydantic import SecretStr
 
 from task_manager.application.context import Usage
+from task_manager.application.planning import DiscussionDenied
 
 
 class Manager:
@@ -18,7 +19,7 @@ class Manager:
 
     async def __call__(self, project: int, payload: str) -> tuple[str, Usage]:
         if project != self.project:
-            raise PermissionError
+            raise DiscussionDenied("manager_project")
         async with httpx.AsyncClient(
             base_url="https://openrouter.ai/api/v1/",
             headers={"Authorization": "Bearer " + self.key.get_secret_value()},
@@ -33,7 +34,7 @@ class Manager:
                 <= Decimal(str(info["limit"]))
                 <= self.cap
             ):
-                raise PermissionError
+                raise DiscussionDenied("provider_budget")
             start = monotonic()
             response = await client.post(
                 "chat/completions",

@@ -4,13 +4,14 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+import httpx
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from task_manager.adapters.postgres.planning import workspace
 from task_manager.adapters.postgres.projects import Conflict, remember, replay
 from task_manager.application.context import MAX_BYTES, Usage, digest, encode, safe
-from task_manager.application.planning import Message
+from task_manager.application.planning import DiscussionDenied, Message
 
 Discuss = Callable[[int, str], Awaitable[tuple[str, Usage]]]
 
@@ -25,7 +26,7 @@ async def discuss(
         previous = await replay(c, key, fp)
         if previous is not None:
             if previous.get("pending"):
-                raise PermissionError
+                raise DiscussionDenied("manager_pending")
             return previous
         if view["version"] != body.expected_version or not await c.scalar(
             text("SELECT id FROM projects WHERE id=:p AND version=:v FOR UPDATE"),
@@ -38,7 +39,7 @@ async def discuss(
             ),
             {"p": str(project)},
         ):
-            raise PermissionError
+            raise DiscussionDenied("manager_pending")
         payload = safe(
             encode(
                 {
@@ -51,15 +52,29 @@ async def discuss(
                 }
             )
         )
-        if len(payload.encode()) > MAX_BYTES or not await c.scalar(
+        if len(payload.encode()) > MAX_BYTES:
+            raise DiscussionDenied("manager_context")
+        if not await c.scalar(
             text(
                 """SELECT spending_cents>100*coalesce((SELECT sum(cost_usd) FROM provider_usage WHERE project_id=:p),0) FROM projects WHERE id=:p"""
             ),
             params,
         ):
-            raise PermissionError
+            raise DiscussionDenied("project_budget")
         await remember(c, key, fp, {"discussion": project, "pending": True})
-    answer, u = await reply(project, payload)
+    try:
+        answer, u = await reply(project, payload)
+    except DiscussionDenied:
+        async with db.begin() as c:
+            await c.execute(
+                text(
+                    "DELETE FROM project_requests WHERE request_key=:k AND digest=:fp"
+                ),
+                {"k": key, "fp": fp},
+            )
+        raise
+    except httpx.HTTPError as exc:
+        raise DiscussionDenied("provider_unconfirmed") from exc
     async with db.begin() as c:
         await c.execute(
             text("""INSERT INTO provider_usage(project_id,revision,role,model,input_tokens,output_tokens,cost_usd,elapsed_ms,retries,request_id)
@@ -87,7 +102,7 @@ async def discuss(
                 {**params, "data": json.dumps(result)},
             )
     if u.cost_usd is None:
-        raise PermissionError
+        raise DiscussionDenied("cost_unknown")
     if not version:
         raise Conflict
     return result

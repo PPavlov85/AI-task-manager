@@ -16,6 +16,22 @@ import "./planning.css";
 type View = Schema["PlanningView"];
 type Ticket = Schema["Ticket"];
 type Props = { project: Schema["Project"]; csrf: string; expire: () => void };
+const managerErrors: Record<string, string> = {
+  manager_pending:
+    "An earlier Manager request is pending. Refresh the conversation. If it stays pending, check its provider activity.",
+  project_budget:
+    "The project spending threshold has been reached. Review the threshold in Settings.",
+  provider_budget:
+    "The OpenRouter key failed the budget check. Review its remaining credit and spending cap.",
+  manager_project:
+    "The trial Manager is configured for a different project. Reconnect it to this project.",
+  manager_context:
+    "The conversation and plan exceed the Manager context limit. Shorten the message or reduce the plan.",
+  provider_unconfirmed:
+    "The provider request could not be confirmed. Check OpenRouter activity before retrying.",
+  cost_unknown:
+    "OpenRouter returned no confirmed cost. Check provider activity before retrying.",
+};
 type Action = "discussion" | "message" | "edit" | "approve" | "refuse";
 
 export default function Planning({ project, csrf, expire }: Props) {
@@ -83,9 +99,14 @@ export default function Planning({ project, csrf, expire }: Props) {
       else
         setError(
           err instanceof Failure && err.status === 503
-            ? "Manager unavailable. Check the spending limit and pending provider requests."
+            ? (managerErrors[err.message] ??
+                "Manager unavailable. Check the server configuration.")
             : err instanceof Failure && err.status === 422
-              ? "Check the message, descriptions and acceptance checks. Dependencies must not form a cycle."
+              ? action === "edit"
+                ? err.message === "dependency_cycle"
+                  ? "Remove the cycle in the ticket dependencies."
+                  : "Check ticket descriptions, acceptance checks and dependencies."
+                : "Check your message and keep it within 2,048 characters."
               : "Could not confirm the change. Retry or reload the plan.",
         );
     } finally {
