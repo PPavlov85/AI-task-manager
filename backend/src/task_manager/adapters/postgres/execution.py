@@ -8,6 +8,7 @@ from typing import Literal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from task_manager.adapters.postgres.completion import COMPLETION
 from task_manager.adapters.runner.registry import PROFILES
 from task_manager.application.execution import Pull, Run
 
@@ -108,7 +109,9 @@ class Execution:
             ):
                 return None
             id = await c.scalar(
-                text("""
+                text(
+                    COMPLETION
+                    + """
                 INSERT INTO ticket_runs(project_id,revision,ticket_id,state,base_sha,target_branch,required_checks)
                 SELECT t.project_id,t.revision,t.ticket_id,'developing',:base,:target,:checks
                 FROM tickets t JOIN plan_revisions v USING(project_id,revision)
@@ -120,12 +123,13 @@ class Execution:
                 AND NOT EXISTS (SELECT FROM tickets x WHERE x.project_id=:p AND x.revision=t.revision
                     AND (x.issue_id IS NULL OR x.issue_id<=0 OR coalesce(trim(x.board_item_id),'')=''))
                 AND NOT EXISTS (SELECT FROM ticket_runs r WHERE r.project_id=:p
-                    AND (r.released_at IS NULL OR (r.revision=t.revision AND r.ticket_id=t.ticket_id AND r.state='merged')))
+                    AND r.released_at IS NULL)
+                AND NOT EXISTS (SELECT FROM completed m WHERE m.ticket_id=t.ticket_id)
                 AND NOT EXISTS (SELECT FROM dependencies d WHERE d.project_id=:p AND d.revision=t.revision
-                    AND d.ticket_id=t.ticket_id AND NOT EXISTS (SELECT FROM ticket_runs m
-                        WHERE m.project_id=:p AND m.revision=t.revision AND m.ticket_id=d.requires
-                        AND m.state='merged' AND m.released_at IS NOT NULL))
-                ORDER BY t.position LIMIT 1 RETURNING id"""),
+                    AND d.ticket_id=t.ticket_id AND NOT EXISTS (
+                        SELECT FROM completed m WHERE m.ticket_id=d.requires))
+                ORDER BY t.position LIMIT 1 RETURNING id"""
+                ),
                 {
                     "p": project,
                     "base": base,
