@@ -8,10 +8,12 @@ const label = (s: string) => s.replaceAll("_", " ");
 const cost = (n?: string | null) => (n == null ? "Unknown cost" : "$" + n);
 
 export default function Monitor({
+  openManager,
   project,
   csrf,
   expire,
 }: {
+  openManager?: () => void;
   project: Schema["Project"];
   csrf: string;
   expire: () => void;
@@ -314,6 +316,11 @@ export default function Monitor({
             ) : (
               <>
                 <p>{data.idle_reason ?? "No ticket running."}</p>
+                {data.needs_interface && (
+                  <button className="primary" onClick={openManager}>
+                    Answer in Manager &amp; plan
+                  </button>
+                )}
                 {data.start_revision && (
                   <button
                     className="primary"

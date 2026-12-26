@@ -69,6 +69,7 @@ class RunView(BaseModel):
 
 
 class Monitor(BaseModel):
+    needs_interface: bool = False
     start_revision: int | None = None
     idle_reason: str | None = None
     timeline: list[Activity]
@@ -174,6 +175,11 @@ async def snapshot(db: AsyncEngine, project: int) -> dict[str, Any]:
             elif setup.state != "done":
                 result["idle_reason"] = (
                     "Waiting for GitHub publication. Check the publication status in Manager & plan."
+                )
+            elif "calculator_options" in setup.role_policy:
+                result["needs_interface"] = True
+                result["idle_reason"] = (
+                    "The Manager needs your interface choice before execution."
                 )
             elif not setup.project_id or not setup.role_policy:
                 result["idle_reason"] = (

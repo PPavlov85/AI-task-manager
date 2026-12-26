@@ -21,7 +21,12 @@ from task_manager.adapters.agents.planning import OfflinePlanning
 from task_manager.adapters.github import PreflightError, Target, preflight
 from task_manager.adapters.postgres import development_engine, events, monitor
 from task_manager.adapters.postgres.discussion import Discuss, discuss, recover
-from task_manager.adapters.postgres.planning import command, read, workspace
+from task_manager.adapters.postgres.planning import (
+    choose_interface,
+    command,
+    read,
+    workspace,
+)
 from task_manager.adapters.postgres.projects import (
     Conflict,
     delete_project,
@@ -132,6 +137,7 @@ class ReviewTicket(Ticket):
 
 
 class PlanningView(BaseModel):
+    needs_interface: bool = False
     discussion: bool = False
     version: int
     github: GitHubTarget | None
@@ -325,6 +331,13 @@ def create_app(
     @app.get(base + "/planning", response_model=PlanningView)
     async def planning(project_id: ProjectId) -> dict[str, Any]:
         return {**await workspace(db, project_id), "discussion": discussion is not None}
+
+    @app.post(base + "/interface/{choice}")
+    async def set_interface(
+        project_id: ProjectId, choice: Literal["browser", "desktop"], body: Version
+    ) -> dict[str, bool]:
+        await choose_interface(db, project_id, body.expected_version, choice)
+        return {"saved": True}
 
     @app.post(base + "/discussion/recover")
     async def recover_discussion(project_id: ProjectId) -> dict[str, bool]:

@@ -58,6 +58,9 @@ async def discuss(
             raise DiscussionDenied("conversation_empty")
         conversation = {
             "generate_plan": generate,
+            "pending_question": "Choose calculator interface using the chat buttons: browser (HTML, CSS, JS) or desktop (Python Tkinter)."
+            if view.get("needs_interface")
+            else None,
             "project_id": project,
             "revision": view["revision"],
             "status": view["status"],

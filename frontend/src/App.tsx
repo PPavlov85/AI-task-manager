@@ -280,6 +280,7 @@ export default function App() {
             )}
             {current && view === "monitor" ? (
               <Monitor
+                openManager={() => setView("plan")}
                 key={current.id}
                 project={current}
                 csrf={csrf}

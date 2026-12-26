@@ -33,7 +33,8 @@ async def workspace(db: AsyncEngine, project: int) -> dict[str, Any]:
             (
                 await conn.execute(
                     text("""
-            SELECT p.version,p.github,p.board_id,coalesce(m.turns,'[]') turns,
+            SELECT p.version,p.github,p.board_id,
+                   (p.role_policy ? 'calculator_options') AS needs_interface,coalesce(m.turns,'[]') turns,
                    r.revision,r.status,j.state publication,
                    (SELECT approved FROM approvals WHERE project_id=p.id
                      AND revision=r.revision AND run_id IS NULL ORDER BY id DESC LIMIT 1) approved,
@@ -249,4 +250,64 @@ async def command(
             key,
             fingerprint,
             result,
+        )
+
+
+async def choose_interface(
+    db: AsyncEngine, project: int, version: int, choice: str
+) -> None:
+    options = {
+        "browser": (
+            "index.html",
+            "calculator.ui",
+            "Browser app with HTML, CSS and JavaScript in index.html",
+        ),
+        "desktop": (
+            "calculator.py",
+            "python.syntax",
+            "Desktop app using Python Tkinter in calculator.py",
+        ),
+    }
+    filename, check, decision = options[choice]
+    turn = encode(
+        [
+            encode(
+                [
+                    decision,
+                    "Saved for the calculator tickets. Open Execution and choose Start execution when ready.",
+                ]
+            )
+        ]
+    )
+    async with db.begin() as conn:
+        params = {
+            "p": project,
+            "v": version,
+            "choice": choice,
+            "file": filename,
+            "check": check,
+            "turn": turn,
+            "decision": decision,
+        }
+        if not await conn.scalar(
+            text("""
+            UPDATE projects SET version=version+1,role_policy=(role_policy-'calculator_options') ||
+            jsonb_build_object('files',jsonb_build_array(CAST(:file AS text)),
+            'create',jsonb_build_array(CAST(:file AS text)),
+            'checks',jsonb_build_array(CAST(:check AS text)))
+            WHERE id=:p AND version=:v AND (role_policy->'calculator_options') ? CAST(:choice AS text)
+            AND EXISTS(SELECT FROM worker_limits WHERE project_id=:p AND stopped='awaiting_start')
+            AND NOT EXISTS(SELECT FROM ticket_runs WHERE project_id=:p) RETURNING id"""),
+            params,
+        ):
+            raise Conflict
+        await conn.execute(
+            text("""UPDATE tickets SET decisions=decisions || jsonb_build_array(CAST(:decision AS text))
+            WHERE project_id=:p AND revision=(SELECT max(revision) FROM plan_revisions WHERE project_id=:p)"""),
+            params,
+        )
+        await conn.execute(
+            text("""INSERT INTO manager_threads(project_id,turns) VALUES(:p,CAST(:turn AS jsonb))
+            ON CONFLICT(project_id) DO UPDATE SET turns=manager_threads.turns || excluded.turns"""),
+            params,
         )
