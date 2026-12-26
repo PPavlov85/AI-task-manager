@@ -29,6 +29,7 @@ const project: Schema["Project"] = {
 };
 const draft: Schema["PlanningView"] = {
   discussion: false,
+  needs_interface: false,
   github,
   version: 2,
   revision: 1,
@@ -224,5 +225,17 @@ it("generates from saved turns with an empty composer", async () => {
       method: "POST",
       body: JSON.stringify({ expected_version: 2 }),
     }),
+  );
+});
+it("answers a setup question without starting execution", async () => {
+  const { user, send } = open({
+    ...draft,
+    needs_interface: true,
+    discussion: true,
+  });
+  await user.click(await screen.findByText(/Browser · HTML/));
+  expect(send).toHaveBeenCalledWith(
+    "/api/v1/projects/1/interface/browser",
+    expect.objectContaining({ method: "POST" }),
   );
 });

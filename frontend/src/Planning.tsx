@@ -63,7 +63,14 @@ const managerErrors: Record<string, string> = {
     "OpenRouter returned no confirmed cost. Check provider activity before retrying.",
 };
 type Action =
-  "generate" | "discussion" | "message" | "edit" | "approve" | "refuse";
+  | "browser"
+  | "desktop"
+  | "generate"
+  | "discussion"
+  | "message"
+  | "edit"
+  | "approve"
+  | "refuse";
 
 export default function Planning({ project, csrf, expire }: Props) {
   const base = "projects/" + project.id;
@@ -121,13 +128,15 @@ export default function Planning({ project, csrf, expire }: Props) {
     setError("");
     const path =
       base +
-      (action === "generate"
-        ? "/plans/generate"
-        : action === "discussion"
-          ? "/discussion"
-          : action === "message"
-            ? "/messages"
-            : "/plans/" + revision + (action === "edit" ? "" : "/" + action));
+      (action === "browser" || action === "desktop"
+        ? "/interface/" + action
+        : action === "generate"
+          ? "/plans/generate"
+          : action === "discussion"
+            ? "/discussion"
+            : action === "message"
+              ? "/messages"
+              : "/plans/" + revision + (action === "edit" ? "" : "/" + action));
     const body = JSON.stringify({ ...payload, expected_version: version });
     if (key.current.data !== path + body)
       key.current = { data: path + body, id: crypto.randomUUID() };
@@ -340,6 +349,29 @@ function Review({
                 </div>
               </div>
             ))}
+            {view.needs_interface && (
+              <div className="bubble">
+                <strong>Manager</strong>
+                <p>
+                  Where should the calculator run? Choose a browser app or a
+                  Python desktop window. You can ask me about the options below.
+                </p>
+                <button
+                  type="button"
+                  disabled={locked || !!editing || !!message.trim()}
+                  onClick={() => act("browser")}
+                >
+                  Browser · HTML, CSS and JavaScript
+                </button>
+                <button
+                  type="button"
+                  disabled={locked || !!editing || !!message.trim()}
+                  onClick={() => act("desktop")}
+                >
+                  Desktop · Python and Tkinter
+                </button>
+              </div>
+            )}
           </div>
           <form
             onSubmit={(e) => {

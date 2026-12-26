@@ -144,6 +144,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/interface/{choice}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Set Interface */
+        post: operations["set_interface_api_v1_projects__project_id__interface__choice__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/discussion/recover": {
         parameters: {
             query?: never;
@@ -404,6 +421,11 @@ export interface components {
         };
         /** Monitor */
         Monitor: {
+            /**
+             * Needs Interface
+             * @default false
+             */
+            needs_interface: boolean;
             /** Start Revision */
             start_revision?: number | null;
             /** Idle Reason */
@@ -418,6 +440,11 @@ export interface components {
         };
         /** PlanningView */
         PlanningView: {
+            /**
+             * Needs Interface
+             * @default false
+             */
+            needs_interface: boolean;
             /**
              * Discussion
              * @default false
@@ -981,6 +1008,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PlanningView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_interface_api_v1_projects__project_id__interface__choice__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: number;
+                choice: "browser" | "desktop";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Version"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: boolean;
+                    };
                 };
             };
             /** @description Validation Error */

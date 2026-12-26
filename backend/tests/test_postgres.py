@@ -1336,10 +1336,25 @@ async def publication_scenario(url: URL, cut: str) -> None:
                         """UPDATE projects SET github='{}',spending_cents=10 WHERE id=1"""
                     )
                 )
+            from task_manager.adapters.postgres.planning import choose_interface
             from task_manager.adapters.postgres.projects import (
                 Conflict as StartConflict,
             )
 
+            async with db.begin() as c:
+                await c.execute(
+                    text(
+                        """UPDATE projects SET role_policy=jsonb_build_object('calculator_options',jsonb_build_array('browser','desktop')) WHERE id=1"""
+                    )
+                )
+            question = await workspace(db, 1)
+            assert question["needs_interface"]
+            with pytest.raises(StartConflict):
+                await start_plan(db, 1, 1)
+            await choose_interface(db, 1, question["version"], "browser")
+            assert not (await workspace(db, 1))["needs_interface"]
+            with pytest.raises(StartConflict):
+                await choose_interface(db, 1, question["version"], "desktop")
             with pytest.raises(StartConflict):
                 await start_plan(db, 1, 2)
             await start_plan(db, 1, 1)
@@ -1347,7 +1362,11 @@ async def publication_scenario(url: URL, cut: str) -> None:
                 await start_plan(db, 1, 1)
             async with db.begin() as c:
                 await c.execute(text("DELETE FROM worker_limits WHERE project_id=1"))
-                await c.execute(text("UPDATE projects SET github=NULL WHERE id=1"))
+                await c.execute(
+                    text(
+                        "UPDATE projects SET github=NULL,role_policy=jsonb_build_object('checks',jsonb_build_array('python.syntax')) WHERE id=1"
+                    )
+                )
             assert all(t["published"] for t in complete["tickets"])
             assert issues[0]["body"] == "Human replaced the body"
             assert "ai-task-manager:ticket:" in issues[1]["body"]
