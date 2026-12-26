@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -29,6 +30,18 @@ from task_manager.application.planning import (
 )
 
 Discuss = Callable[[int, str], Awaitable[tuple[str, Usage]]]
+
+
+def parse_architect(answer: str) -> dict[str, Any]:
+    raw = answer.strip().lstrip("\ufeff").strip()
+    fence = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", raw, re.IGNORECASE | re.DOTALL)
+    data = json.loads(fence[1] if fence else raw)
+    if isinstance(data, dict) and set(data) == {"result"}:
+        data = data["result"]
+    if not isinstance(data, dict):
+        raise TypeError
+    safe(encode(data))
+    return data
 
 
 async def discuss(
@@ -201,7 +214,7 @@ async def save_reply(
         try:
             if u.role != "architect":
                 raise ValueError
-            response = json.loads(answer)
+            response = parse_architect(answer)
             if isinstance(response, dict) and "question" in response:
                 question = Clarification.model_validate(response).question
             else:

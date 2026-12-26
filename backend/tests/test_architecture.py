@@ -160,3 +160,21 @@ def test_existing_plan_does_not_request_new_tickets() -> None:
     assert "design_template" in fixed and "T1" not in fixed
     assert "Use sequential" not in fixed
     assert "Use sequential" in discussion.architect_prompt({"keep_tickets": False})
+
+
+def test_design_format_and_wrappers() -> None:
+    from task_manager.adapters.postgres.discussion import parse_architect
+
+    schema = discussion.design_format(["T5", "T6"])["json_schema"]["schema"]
+    variants = schema["properties"]["result"]["anyOf"]
+    work = variants[1]["properties"]["architecture"]["properties"]["work"]
+    assert work["required"] == ["T5", "T6"] and not work["additionalProperties"]
+    data = {"question": "Use Node?"}
+    for reply in [
+        json.dumps({"result": data}),
+        "\ufeff```JSON\n" + json.dumps(data) + "\n```",
+    ]:
+        assert parse_architect(reply) == data
+    for invalid in ['{"question":', "{}{}", "text {}"]:
+        with pytest.raises(json.JSONDecodeError):
+            parse_architect(invalid)
