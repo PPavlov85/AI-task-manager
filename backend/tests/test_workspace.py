@@ -99,3 +99,24 @@ def test_editor_save_during_staging(
         files.patch(tmp_path, "file", old.sha256, "replacement")
     assert path.read_text() == "manual edit"
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_create_first_file(tmp_path: Path) -> None:
+    files.git(tmp_path, "init")
+    files.git(
+        tmp_path,
+        "-c",
+        "user.name=Tester",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "Init",
+    )
+    files.create(tmp_path, "index.html", "<main>Calculator</main>")
+    assert "+<main>Calculator</main>" in files.diff(tmp_path, "HEAD", "index.html")
+    with pytest.raises(FileExistsError):
+        files.create(tmp_path, "index.html", "overwrite")
+    with pytest.raises(PermissionError):
+        files.create(tmp_path, "../escape", "bad")

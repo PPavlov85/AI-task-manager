@@ -1324,6 +1324,30 @@ async def publication_scenario(url: URL, cut: str) -> None:
             assert len(operations) == 4 and len(issues) == len(items) == 2
             complete = await workspace(db, 1)
             assert complete["ready"] and complete["publication"] == "done"
+            from task_manager.adapters.postgres.monitor import start_plan
+
+            async with db.begin() as c:
+                await c.execute(
+                    text("""INSERT INTO worker_limits(project_id,request_limit,tool_limit,seconds_limit,stopped)
+                VALUES (1,8,48,900,'awaiting_start')""")
+                )
+                await c.execute(
+                    text(
+                        """UPDATE projects SET github='{}',spending_cents=10 WHERE id=1"""
+                    )
+                )
+            from task_manager.adapters.postgres.projects import (
+                Conflict as StartConflict,
+            )
+
+            with pytest.raises(StartConflict):
+                await start_plan(db, 1, 2)
+            await start_plan(db, 1, 1)
+            with pytest.raises(StartConflict):
+                await start_plan(db, 1, 1)
+            async with db.begin() as c:
+                await c.execute(text("DELETE FROM worker_limits WHERE project_id=1"))
+                await c.execute(text("UPDATE projects SET github=NULL WHERE id=1"))
             assert all(t["published"] for t in complete["tickets"])
             assert issues[0]["body"] == "Human replaced the body"
             assert "ai-task-manager:ticket:" in issues[1]["body"]
