@@ -42,3 +42,19 @@
     grid-template-columns: 1fr;
   }
 }
+.monitor .checkDetail {
+  display: block;
+  margin-top: 6px;
+}
+.monitor .previousCandidate {
+  border-left: 3px solid var(--line);
+  padding-left: 14px;
+  margin: 18px 0;
+}
+.monitor code {
+  overflow-wrap: anywhere;
+}
+.monitor [role="alert"] button {
+  display: flex;
+  margin-top: 10px;
+}

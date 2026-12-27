@@ -21,8 +21,10 @@ const managerErrors: Record<string, string> = {
     "The Architect returned the wrong ticket IDs. Ask the Manager to preserve the remaining IDs, then choose Design remaining tickets.",
   architect_json:
     "The Architect returned unreadable JSON. Check the Architect model in Settings before retrying.",
+  architect_unchanged_scope:
+    "The Architect did not preserve the failed check and extend file permissions. The ticket is still paused. Discuss the dependency that needs editing, then choose Design remaining tickets. Use Resolve and resume if the existing permissions are sufficient.",
   architect_scope:
-    "The Architect proposed an unsupported file, check or dependency. Discuss one root file per ticket and a matching built-in check with the Manager.",
+    "The Architect proposed an unsupported file, check or dependency. Check that extra edits are limited to direct dependencies covered by the built-in check.",
   architect_empty:
     "No published tickets remain to design. Generate a new plan for additional work.",
   architect_changed:
@@ -523,7 +525,7 @@ function Review({
                       onClick={() => {
                         if (
                           window.confirm(
-                            "Ask the Architect to design the remaining tickets using selected source files and the saved conversation? Ticket text and dependencies stay fixed. A valid draft retires an unchanged attempt without a commit. Review and approve it before restarting.",
+                            "Ask the Architect to design the remaining tickets using selected source files and the saved conversation? Ticket text and dependencies stay fixed. A valid draft stops any paused ticket whose latest attempt made no changes. Earlier failed commits and checks stay in its history. Review all file permissions before approving and restarting. The Architect request may incur a charge.",
                           )
                         )
                           act("generate", { keep_tickets: true });
@@ -593,6 +595,18 @@ function Review({
                             {design.operation === "create" ? "Create" : "Edit"}{" "}
                             <code>{design.path}</code>
                           </strong>
+                          {design.edit_files?.map((name) => (
+                            <p key={name}>
+                              <strong>
+                                Also edit <code>{name}</code>
+                              </strong>
+                            </p>
+                          ))}
+                          {design.read_files?.map((name) => (
+                            <p key={name}>
+                              Read only · <code>{name}</code>
+                            </p>
+                          ))}
                           <p>{design.instructions}</p>
                           <small>Required check · {design.check}</small>
                         </div>

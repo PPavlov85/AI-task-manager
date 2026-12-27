@@ -157,20 +157,18 @@ it("shows a second rejection without offering another attempt", async () => {
 it("keeps resume disabled for a pending reconciliation and displays owner decisions", async () => {
   const { fetch } = setup();
   await screen.findByText("Pause");
-  fetch
-    .mockResolvedValueOnce(Response.json({}))
-    .mockResolvedValueOnce(
-      Response.json({
-        ...snapshot,
-        run: {
-          ...run,
-          state: "paused",
-          resumable: true,
-          recovery_hold: true,
-          history: [{ decision: "hold", time: "2026-01-02", version: 5 }],
-        },
-      }),
-    );
+  fetch.mockResolvedValueOnce(Response.json({})).mockResolvedValueOnce(
+    Response.json({
+      ...snapshot,
+      run: {
+        ...run,
+        state: "paused",
+        resumable: true,
+        recovery_hold: true,
+        history: [{ decision: "hold", time: "2026-01-02", version: 5 }],
+      },
+    }),
+  );
   await userEvent.click(screen.getByText("Pause"));
   expect(await screen.findByText("Resolve and resume")).toBeDisabled();
   expect(screen.getByText(/hold · version 5/)).toBeVisible();
@@ -192,9 +190,50 @@ it("explains the paid retry after an unchanged response without automatically re
     }),
   );
   await userEvent.click(screen.getByText("Pause"));
-  expect(await screen.findByText(/returned the file unchanged/)).toHaveTextContent(
-    /review unmet criteria.*incur a charge/,
-  );
+  expect(
+    await screen.findByText(/returned the file unchanged/),
+  ).toHaveTextContent(/review unmet criteria.*incur a charge/);
   expect(screen.getByText("Resolve and resume")).toBeEnabled();
   expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it("shows an earlier failed check separately when the correction produces no commit", async () => {
+  const { fetch } = setup();
+  await screen.findByText("Pause");
+  fetch.mockResolvedValueOnce(Response.json({})).mockResolvedValueOnce(
+    Response.json({
+      ...snapshot,
+      run: {
+        ...run,
+        state: "paused",
+        reason: "no_changes",
+        head: null,
+        checks: [],
+        qa: null,
+        previous: {
+          attempt: 1,
+          head,
+          checks: [
+            {
+              name: "calculator.integration",
+              outcome: "failed",
+              detail: "GET / must serve index.html.",
+            },
+          ],
+        },
+      },
+    }),
+  );
+  await userEvent.click(screen.getByText("Pause"));
+  expect(
+    await screen.findByText(/Previous candidate · Attempt 1/),
+  ).toBeVisible();
+  expect(screen.getByText(head)).toBeVisible();
+  expect(screen.getByText(/calculator.integration · failed/)).toBeVisible();
+  expect(screen.getByText("GET / must serve index.html.")).toBeVisible();
+  expect(screen.getByText("No current checks")).toBeVisible();
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Design remaining tickets",
+  );
+  expect(screen.queryByText(/Merge displayed/)).toBeNull();
 });

@@ -15,12 +15,14 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from task_manager.adapters.postgres.architecture import (
     completed,
+    completed_files,
     guard_draft,
     validate_proposal,
 )
+from task_manager.adapters.postgres.check_results import previous_candidate
 from task_manager.adapters.postgres.planning import draft, workspace
 from task_manager.adapters.postgres.projects import Conflict, remember, replay
-from task_manager.application.architecture import Clarification
+from task_manager.application.architecture import Clarification, TaskDesign
 from task_manager.application.context import MAX_BYTES, Usage, digest, encode, safe
 from task_manager.application.planning import (
     DiscussionDenied,
@@ -87,7 +89,12 @@ async def discuss(
         view["completed"] = await completed(c, project)
         if generate:
             try:
-                await guard_draft(c, project)
+                view["active_run"] = await guard_draft(
+                    c,
+                    project,
+                    redesign=isinstance(body, Generation) and body.keep_tickets,
+                )
+                view["completed_files"] = await completed_files(c, project)
             except Conflict as exc:
                 raise DiscussionDenied("architect_busy") from exc
             if isinstance(body, Generation) and body.keep_tickets:
@@ -113,6 +120,19 @@ async def discuss(
             if isinstance(body, Message)
             else "Generate the agreed plan.",
         }
+        if generate:
+            conversation["completed_files"] = view["completed_files"]
+            if view["active_run"]:
+                previous = await previous_candidate(c, view["active_run"][0], 2)
+                if previous:
+                    ticket_id = view["active_run"][2]
+                    conversation["previous_checks"] = previous["checks"]
+                    conversation["failed_ticket"] = ticket_id
+                    view["failed_ticket"] = ticket_id
+                    if view["architecture"]:
+                        conversation["previous_design"] = view["architecture"][
+                            "work"
+                        ].get(ticket_id)
         if conversation["history"]:
             while (
                 len(encode(conversation).encode()) > MAX_BYTES - 1024
@@ -248,6 +268,16 @@ async def save_reply(
                         if t["ticket_id"] not in view["completed"]
                     ]
                 architecture, plan = validate_proposal(response, view)
+                if view.get("failed_ticket") and view["architecture"]:
+                    ticket = view["failed_ticket"]
+                    old = TaskDesign.model_validate(
+                        view["architecture"]["work"][ticket]
+                    )
+                    new = architecture.work[ticket]
+                    # Do not silently drop a failed check or reset the correction
+                    # count for another run with the same permissions.
+                    if new.check != old.check or not old.writable < new.writable:
+                        raise DiscussionDenied("architect_unchanged_scope")
         except DiscussionDenied as exc:
             failure = str(exc)
         except json.JSONDecodeError:
@@ -272,7 +302,11 @@ async def save_reply(
                 text("SELECT id FROM projects WHERE id=:p FOR UPDATE"), params
             )
             try:
-                await guard_draft(c, params["p"])
+                active = await guard_draft(
+                    c, params["p"], redesign=bool(view.get("keep_tickets"))
+                )
+                if active != view["active_run"]:
+                    failure = "architect_changed"
                 if await completed(c, params["p"]) != view["completed"]:
                     failure = "architect_changed"
             except Conflict:
@@ -288,7 +322,9 @@ async def save_reply(
             )
             result = {"version": version}
             if version and plan and architecture:
-                await guard_draft(c, params["p"], retire=True)
+                await guard_draft(
+                    c, params["p"], redesign=bool(view.get("keep_tickets")), retire=True
+                )
                 revision = (view["revision"] or 0) + 1
                 await draft(c, params["p"], revision, plan.tickets)
                 await c.execute(
@@ -297,7 +333,7 @@ async def save_reply(
                     {
                         "p": params["p"],
                         "rev": revision,
-                        "design": architecture.model_dump_json(),
+                        "design": architecture.model_dump_json(exclude_defaults=True),
                     },
                 )
                 result["revision"] = revision

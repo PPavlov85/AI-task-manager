@@ -2833,3 +2833,233 @@ async def architect_handoff(url: URL, root: Path, patch: pytest.MonkeyPatch) -> 
                 await pulls.candidate(c, r, root)
     finally:
         await db.dispose()
+
+
+@pytest.mark.docker
+def test_dependency_correction(
+    disposable_url: URL, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asyncio.run(dependency_correction(disposable_url, tmp_path, monkeypatch))
+
+
+async def dependency_correction(
+    url: URL, root: Path, patch: pytest.MonkeyPatch
+) -> None:
+    """A failed UI cannot change the API until the owner approves a redesign."""
+    from decimal import Decimal
+
+    from test_architecture import SERVER, UI
+
+    from task_manager.adapters.agents.planning import OfflinePlanning
+    from task_manager.adapters.postgres import pulls
+    from task_manager.adapters.postgres.discussion import discuss
+    from task_manager.adapters.postgres.monitor import snapshot, start_plan
+    from task_manager.adapters.postgres.planning import command as plan_command
+    from task_manager.application.context import Context, Usage
+    from task_manager.application.contracts import Contract
+    from task_manager.application.planning import DiscussionDenied, Generation, Version
+    from task_manager.worker import candidate
+    from task_manager.worker.roles import Assessment, Edit, Replacement
+
+    broken_server = SERVER.replace(
+        b"require('fs').readFileSync('index.html')", b"'API'"
+    ).decode()
+    broken_ui = UI.replace(b"a:field", b"number1:field").decode()
+    source = root / "source"
+    source.mkdir()
+    files.git(source, "init")
+    commit_file(source, "server.js", broken_server)
+    base = commit_file(source, "index.html", "<html></html>")
+    db = engine(url)
+    store = Execution(db)
+    try:
+        async with db.begin() as c:
+            await c.run_sync(migrate, "head")
+            await c.execute(
+                text("""
+              INSERT INTO projects(repository_id,target_branch,board_id,models,role_policy,github,spending_cents)
+                VALUES(17,'develop','board','{"architect":"mock/architect","developer":"mock/dev","qa":"mock/qa"}',
+                '{"remote_models":["mock/dev","mock/qa"],"files":["index.html","server.js"],"checks":["calculator.api","calculator.integration"],"developer":["read","patch"],"qa":["read","diff","check"]}',
+                '{"owner":"octo","repository":"test","owner_type":"user","project_number": 1}',10);
+              INSERT INTO manager_threads VALUES(1,'["[\\"UI and API\\",\\"Integrate them\\"]"]');
+              INSERT INTO worker_limits(project_id,request_limit,tool_limit,seconds_limit,started) VALUES(1,10,50,180,now());
+              INSERT INTO plan_revisions(project_id,revision,status,architecture) VALUES(1,1,'approved',
+                '{"summary":"Calculator","work":{
+                "T1":{"path":"server.js","operation":"create","check":"calculator.api","instructions":"Serve API"},
+                "T2":{"path":"index.html","operation":"edit","check":"calculator.integration","instructions":"Use API"}}}');
+              INSERT INTO approvals(project_id,revision,approved) VALUES(1,1,true);
+              INSERT INTO publication_jobs(project_id,revision,state) VALUES(1,1,'done');
+              INSERT INTO tickets(project_id,revision,ticket_id,position,description,acceptance_criteria,issue_id,issue_number,board_item_id,issue_node_id)
+              VALUES(1,1,'T1',1,'API','["sum"]',1,1,'card','I_1'),(1,1,'T2',2,'UI','["use API"]',2,2,'other','I_2');
+              INSERT INTO dependencies VALUES(1,1,'T2','T1');
+              INSERT INTO ticket_runs(project_id,revision,ticket_id,state,base_sha,target_branch,released_at)
+              VALUES(1,1,'T1','merged',repeat('a',40),'develop',now());
+            """)
+            )
+
+        def clone(
+            path: Path, url: str, token: SecretStr, run: Run, branch: str
+        ) -> None:
+            files.clone(source, path, run.base, branch)
+
+        calls = []
+
+        async def scripted(ctx: Context) -> tuple[Usage, Contract]:
+            body = json.loads(ctx.payload)["workspace"]
+            calls.append(ctx.role)
+            output: Contract
+            if ctx.role == "qa":
+                assert set(body["diff"]) == {"index.html", "server.js"}
+                output = Assessment(
+                    candidate=body["candidate"], verdict="accept", findings="tested"
+                )
+            elif len(calls) <= 2:
+                assert set(body["files"]) == {"index.html"}
+                assert body["read_only"] == {"server.js": broken_server}
+                if len(calls) == 2:
+                    assert "calculator.integration failed" in body["feedback"]
+                    assert (
+                        "GET /" in body["feedback"]
+                        and "numeric fields a and b" in body["feedback"]
+                    )
+                output = Edit(path="index.html", replacement=broken_ui)
+            else:
+                assert body["read_only"] == {}
+                assert body["files"]["server.js"] == broken_server
+                output = Edit(
+                    path="index.html",
+                    replacement=UI.decode(),
+                    additional=[
+                        Replacement(path="server.js", replacement=SERVER.decode())
+                    ],
+                )
+            return Usage(ctx.role, ctx.model, 1, 1, Decimal(".001"), 1, 0, None), output
+
+        patch.setattr(candidate, "checkout", clone)
+        patch.setattr(candidate, "generate", scripted)
+        run = require(await store.claim(1, base), "developing")
+        for state in ("verifying", "developing", "paused"):
+            await candidate.candidate(db, run, root, "fixture", SecretStr("fake"), 10)
+            run = require(await store.get(run.id), state)
+        assert run.reason == "no_changes" and run.corrections == 1
+        view = (await snapshot(db, 1))["run"]
+        assert view["head"] is None and not view["checks"] and view["qa"] is None
+        previous = view["previous"]
+        assert previous["attempt"] == 1 and len(previous["head"]) == 40
+        check = previous["checks"][0]
+        assert (
+            check["outcome"] == "failed"
+            and "numeric fields a and b" in check["detail"]
+            and "GET /" in check["detail"]
+        )
+        async with db.begin() as c:
+            await c.execute(text("UPDATE worker_limits SET started=NULL"))
+            saved = await c.scalar(
+                text("select context_snapshot from ticket_runs where id=:id"),
+                {"id": run.id},
+            )
+            assert set(saved["files"]) == {"index.html"}
+
+        extra_files: list[str] = []
+
+        async def architect(project: int, payload: str) -> tuple[str, Usage]:
+            data = json.loads(payload)
+            assert data["previous_checks"] == previous["checks"]
+            assert data["completed_files"] == {"T1": "server.js"}
+            return json.dumps(
+                {
+                    "architecture": {
+                        "summary": "Repair both sides",
+                        "work": {
+                            "T2": {
+                                "path": "index.html",
+                                "operation": "edit",
+                                "check": "calculator.integration",
+                                "instructions": "Repair both sides",
+                                "edit_files": extra_files,
+                            }
+                        },
+                    }
+                }
+            ), Usage("architect", "mock/architect", 1, 1, Decimal(".001"), 1, 0, None)
+
+        version = (await workspace(db, 1))["version"]
+        with pytest.raises(DiscussionDenied, match="architect_busy"):
+            await discuss(
+                db, 1, "ordinary", Version(expected_version=version), architect
+            )
+        with pytest.raises(DiscussionDenied, match="architect_unchanged_scope"):
+            await discuss(
+                db,
+                1,
+                "no new permissions",
+                Generation(expected_version=version, keep_tickets=True),
+                architect,
+            )
+        assert require(await store.get(run.id), "paused")
+        extra_files.append("server.js")
+        await discuss(
+            db,
+            1,
+            "redesign",
+            Generation(expected_version=version, keep_tickets=True),
+            architect,
+        )
+        draft = await workspace(db, 1)
+        assert draft["status"] == "draft" and draft["architecture"]["work"]["T2"][
+            "edit_files"
+        ] == ["server.js"]
+        assert require(await store.get(run.id), "cancelled")
+        assert await store.claim(1, base) is None
+        async with db.connect() as c:
+            assert (
+                await c.scalar(
+                    text(
+                        "SELECT candidate_sha FROM attempts WHERE run_id=:id AND attempt=1"
+                    ),
+                    {"id": run.id},
+                )
+                == previous["head"]
+            )
+        await plan_command(
+            db,
+            OfflinePlanning(),
+            1,
+            "approve",
+            "approve",
+            2,
+            Version(expected_version=draft["version"]),
+        )
+        async with db.begin() as c:
+            assert (
+                await c.scalar(text("SELECT stopped FROM worker_limits"))
+                == "awaiting_start"
+            )
+            await c.execute(
+                text("""
+                UPDATE publication_jobs SET state='done' WHERE revision=2;
+                UPDATE tickets SET issue_id=position,issue_number=position,board_item_id='item'||position WHERE revision=2
+            """)
+            )
+        await start_plan(db, 1, 2)
+        async with db.begin() as c:
+            await c.execute(text("UPDATE worker_limits SET started=clock_timestamp()"))
+        run = require(await store.claim(1, base), "developing")
+        assert run.ticket == "T2" and run.revision == 2
+        for state in ("verifying", "pr_pending"):
+            await candidate.candidate(db, run, root, "fixture", SecretStr("fake"), 10)
+            run = require(await store.get(run.id), state)
+        assert calls == ["developer", "developer", "developer", "qa"]
+        async with db.begin() as c:
+            item = await pulls.candidate(c, run, root)
+            assert pulls.validate(item)["modified"] == 2
+            assert files.git(item.path, "rev-parse", "HEAD^").decode().strip() == base
+            await c.execute(
+                text(
+                    "UPDATE projects SET role_policy=jsonb_set(role_policy,'{files}','[\"index.html\"]')"
+                )
+            )
+            with pytest.raises(Drift):
+                await pulls.candidate(c, run, root)
+    finally:
+        await db.dispose()

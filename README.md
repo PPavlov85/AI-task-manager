@@ -632,18 +632,31 @@ in Manager chat. Answer it, then repeat the planning action. Questions and inval
 proposals leave the existing plan intact.
 
 Review the architecture, paths, operations and named checks in the draft.
-Creating a valid replacement draft retires a paused unchanged attempt with no
-candidate, retaining its history. Approval authorizes the reviewed file and check
-lists for an enrolled worker. Start execution explicitly after publication.
-An Architect model cannot supply shell commands to the runner. The current worker
-edits one root file per ticket. Split larger changes into dependent tickets.
-Unsupported frameworks or package installation require additional trusted runner
-profiles.
+Each ticket has one primary root file. The Developer can read screened excerpts
+from the approved files of direct prerequisites. **Also edit** lists extra files
+the Architect proposes changing in the same commit. The whole-plan approval
+authorizes those changes. The integration check covers `index.html` and
+`server.js` together. Python checks can cover up to three additional prerequisite
+Python files. Split unrelated changes into dependent tickets.
+
+If a correction makes no changes, **Execution** shows the previous commit and
+check results separately. The Developer receives the failed check and safe
+diagnostics on correction. Older checks without recorded diagnostics show the
+expected contract. **Resolve and resume** retries with existing permissions.
+If the fix needs another file, choose **Manager & plan → Design remaining tickets**.
+A valid replacement draft retires the unchanged run and retains its history.
+A failed candidate can be retired this way only if the correction produced no
+commit, no PR exists and no operation or hold is pending. Review the new scope,
+approve the entire revision and start execution explicitly after publication.
+
+Only the controller selects runner commands. Unsupported frameworks and package
+installation require additional trusted runner profiles.
 
 For the calculator service, the Node profiles use a pinned image. Preload it
 with the image pull in `make quality` before starting the worker.
 `calculator.api` exercises a standalone server.js on loopback port 3000 with
 POST /api/sum, numeric JSON fields a and b, a sum result and HTTP 400 for bad input.
-`calculator.integration` additionally checks GET / and runs the inline index.html
-click handler against that server with a small DOM test double. It does not test
+It also checks that GET / serves a supplied test page. `calculator.integration`
+verifies GET / against the committed index.html, runs its inline click handler
+with a small DOM test double and checks the POST request and displayed result. It does not test
 browser rendering. The container runs without external networking.

@@ -2,7 +2,7 @@
 
 import asyncio
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
@@ -14,13 +14,23 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from task_manager.adapters.github.pulls import transfer
+from task_manager.adapters.postgres.check_results import previous_candidate
 from task_manager.adapters.postgres.context import ContextStore
 from task_manager.adapters.postgres.execution import Execution, locked, move
 from task_manager.adapters.postgres.limits import charge, settle
+from task_manager.adapters.runner.calculator import CONTRACT
 from task_manager.adapters.runner.registry import check
 from task_manager.adapters.workspace import files
 from task_manager.adapters.workspace.worker import LocalTool
-from task_manager.application.context import MAX_BYTES, Request, digest, encode, safe
+from task_manager.application.architecture import TaskDesign
+from task_manager.application.context import (
+    MAX_BYTES,
+    Request,
+    digest,
+    encode,
+    excerpt,
+    safe,
+)
 from task_manager.application.execution import Run
 from task_manager.domain.checks import Outcome
 from task_manager.worker.roles import Assessment, Edit, generate
@@ -73,12 +83,51 @@ def clean(path: Path, branch: str, expected: str) -> None:
         raise files.Conflict
 
 
-def commit(path: Path, edit: Edit, original: files.Document | None, r: Run) -> str:
-    if original is None:
-        files.create(path, edit.path, edit.replacement)
-    else:
-        files.patch(path, edit.path, original.sha256, edit.replacement)
-    files.git(path, "--literal-pathspecs", "add", "--", edit.path)
+def dependency(path: Path, sha: str, name: str) -> str:
+    entry = files.git(path, "--literal-pathspecs", "ls-tree", "-z", sha, "--", name)
+    if not entry.startswith((b"100644 blob ", b"100755 blob ")):
+        raise PermissionError
+    doc = files.read(path, name)
+    if (
+        files.git(
+            path, "cat-file", "blob", entry.split(b"\t", 1)[0].split()[2].decode()
+        )
+        != doc.text.encode()
+    ):
+        raise files.Conflict
+    return excerpt(doc.text)
+
+
+def changes(edit: Edit, docs: Mapping[str, files.Document | None]) -> dict[str, str]:
+    # Validate the entire response before touching any file.
+    result = {}
+    seen: set[str] = set()
+    for item in [edit, *edit.additional]:
+        if item.path in seen or item.path not in docs:
+            raise PermissionError
+        seen.add(item.path)
+        original = docs[item.path]
+        files.document(item.replacement.encode())
+        if original is None or original.text != item.replacement:
+            result[item.path] = item.replacement
+    if any(doc is None and name not in result for name, doc in docs.items()):
+        raise PermissionError
+    return result
+
+
+def commit(
+    path: Path,
+    updates: dict[str, str],
+    docs: Mapping[str, files.Document | None],
+    r: Run,
+) -> str:
+    for name, replacement in updates.items():
+        original = docs[name]
+        if original is None:
+            files.create(path, name, replacement)
+        else:
+            files.patch(path, name, original.sha256, replacement)
+    files.git(path, "--literal-pathspecs", "add", "--", *updates)
     files.git(
         path,
         "-c",
@@ -132,8 +181,11 @@ async def work(
             raise PermissionError
         marker = row.checkout_marker
         names = frozenset(row.role_policy["files"])
-        if row.design:
-            names = names.intersection([row.design["path"]])
+        design = TaskDesign.model_validate(row.design) if row.design else None
+        references = design.references if design else frozenset()
+        if design:
+            names = names.intersection(design.writable)
+        prior = await previous_candidate(c, r.id, r.corrections + 1) if dev else None
         if (
             not names
             or len(names) > 64
@@ -150,6 +202,13 @@ async def work(
         required = {"read", "patch"} if dev else {"read", "diff", "check"}
         if (
             not names
+            or (design and names != design.writable)
+            or not references.issubset(row.role_policy["files"])
+            or (
+                row.context_snapshot
+                and not references.issubset(row.context_snapshot["policy"]["files"])
+            )
+            or not all(files.permitted(n) for n in references)
             or not required.issubset(row.role_policy[role])
             or (
                 row.context_snapshot
@@ -177,7 +236,10 @@ async def work(
             ):
                 raise PermissionError
     await charge(
-        db, r, len(names) + (0 if dev else len(row.required_checks) + len(names))
+        db,
+        r,
+        len(names)
+        + (len(references) if dev else len(row.required_checks) + len(names)),
     )
     if not row.checkout_path or (not path.exists() and dev and not r.corrections):
         await local(checkout, path, url, token, r, branch)
@@ -194,6 +256,7 @@ async def work(
             if (
                 dev
                 and row.design
+                and name == row.design["path"]
                 and row.design["operation"] == "create"
                 and not r.corrections
                 and (path / name).exists()
@@ -202,7 +265,13 @@ async def work(
             docs[name] = await local(files.read, path, name)
         except FileNotFoundError:
             if (
-                (row.design and row.design["operation"] != "create")
+                (
+                    row.design
+                    and (
+                        row.design["operation"] != "create"
+                        or name != row.design["path"]
+                    )
+                )
                 or not dev
                 or name not in row.role_policy.get("create", [])
                 or "/" in name
@@ -215,6 +284,13 @@ async def work(
         if not r.head:
             raise PermissionError
         for profile in row.required_checks:
+            check_names = names
+            if profile == "calculator.integration":
+                if "server.js" not in row.role_policy["files"]:
+                    raise PermissionError
+                check_names = names.union(["server.js"])
+            elif profile == "python.unittest":
+                check_names = names.union(n for n in references if n.endswith(".py"))
             await charge(db, r)
             runner = uuid4().hex
             async with locked(db, r, "verifying") as c:
@@ -225,11 +301,6 @@ async def work(
                     {**vars(r), "token": runner},
                 ):
                     return
-            check_names = names
-            if profile == "calculator.integration":
-                if "server.js" not in row.role_policy["files"]:
-                    raise PermissionError
-                check_names = names.union(["server.js"])
             result = await local(
                 check, path, r.head, check_names, profile, timeout, runner
             )
@@ -246,7 +317,7 @@ async def work(
                     text("""INSERT INTO checks(attempt_id,candidate_sha,check_id,image_digest,exit_code,
                     output_digest,outcome,timed_out,output)
                     VALUES (:attempt,:candidate_sha,:check_id,:image_digest,:exit_code,
-                    :output_digest,:outcome,:timed,'')"""),
+                    :output_digest,:outcome,:timed,:diagnostics)"""),
                     {
                         **vars(result),
                         "outcome": result.outcome.value,
@@ -254,17 +325,7 @@ async def work(
                         "timed": result.outcome == Outcome.TIMEOUT,
                     },
                 )
-        checked = await store.verify(r, r.head)
-        if checked:
-            if checked.state == "developing":
-                async with locked(db, checked, "developing") as c:
-                    if c:
-                        await c.execute(
-                            text(
-                                "UPDATE worker_limits SET feedback='Required checks failed' WHERE project_id=:project"
-                            ),
-                            vars(r),
-                        )
+        if await store.verify(r, r.head):
             return
     inv, ctx = await ContextStore(db).prepare(
         Request(r.project, r.id, r.corrections + 1, role), remote=True, sources=content
@@ -272,14 +333,35 @@ async def work(
     ctx.authorize("read")
     if dev:
         ctx.authorize("patch")
-        extra = {"files": content, "feedback": row.feedback if r.corrections else None}
+        feedback = row.feedback if r.corrections else None
+        if prior:
+            failures = [
+                f"{x['name']} failed. {x['detail']}"
+                for x in prior["checks"]
+                if x["outcome"] == "failed"
+            ]
+            if failures:
+                feedback = " ".join(failures)
+        extra = {
+            "files": content,
+            "feedback": feedback,
+            "read_only": {
+                n: await local(dependency, path, expected, n)
+                for n in sorted(references)
+            },
+        }
         instruction = (
-            "Return one supplied file path and its full replacement for this ticket. "
+            "Return a path from workspace.files and its full replacement for this ticket. "
+            "Use additional for other necessary replacements from workspace.files only. "
+            "Use read_only excerpts to match dependency interfaces. Never modify them. "
+            "Address each failed check in feedback. "
             "An empty file may be created. Check every acceptance criterion independently. "
             "For refactoring, preserve observable behavior while improving the requested "
             "structure. Separate computation and validation from UI effects where relevant. "
             "Document key decisions when requested. Avoid unrelated or cosmetic edits."
         )
+        if design and design.check in ("calculator.api", "calculator.integration"):
+            instruction += " " + CONTRACT
         if row.unchanged_retries:
             instruction += (
                 f" Previous unchanged responses on this attempt: {row.unchanged_retries}. "
@@ -335,18 +417,25 @@ async def work(
             )
         raise
     await settle(db, inv, usage)
-    await charge(db, r, int(dev), policy=row.role_policy)
+    await charge(
+        db,
+        r,
+        1 + len(output.additional) if isinstance(output, Edit) else 0,
+        policy=row.role_policy,
+    )
     await local(clean, path, branch, expected)
     if dev:
-        if not isinstance(output, Edit) or output.path not in docs:
+        if not isinstance(output, Edit) or (
+            output.additional and not (design and design.edit_files)
+        ):
             raise PermissionError
-        original = docs[output.path]
-        if original is not None and original.text == output.replacement:
+        updates = changes(output, docs)
+        if not updates:
             async with locked(db, r, "developing") as c:
                 if c:
                     await move(c, r, "paused", "no_changes")
             return
-        head = await local(commit, path, output, original, r)
+        head = await local(commit, path, updates, docs, r)
         await store.freeze(r, head)
     else:
         if (

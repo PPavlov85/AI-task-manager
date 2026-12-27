@@ -429,6 +429,8 @@ export interface components {
             name: string;
             /** Outcome */
             outcome: string;
+            /** Detail */
+            detail?: string | null;
         };
         /** Decision */
         Decision: {
@@ -569,6 +571,17 @@ export interface components {
             /** Ready */
             ready: boolean;
         };
+        /** PreviousCandidate */
+        PreviousCandidate: {
+            /** Qa */
+            qa?: string | null;
+            /** Attempt */
+            attempt: number;
+            /** Head */
+            head: string;
+            /** Checks */
+            checks: components["schemas"]["CheckResult"][];
+        };
         /** Project */
         Project: {
             /** Id */
@@ -647,6 +660,7 @@ export interface components {
         };
         /** RunView */
         RunView: {
+            previous?: components["schemas"]["PreviousCandidate"] | null;
             pending_request?: components["schemas"]["PendingRequest"] | null;
             /** History */
             history: components["schemas"]["Recovery"][];
@@ -719,6 +733,10 @@ export interface components {
         TaskDesign: {
             /** Path */
             path: string;
+            /** Edit Files */
+            edit_files?: string[];
+            /** Read Files */
+            read_files?: string[];
             /**
              * Operation
              * @enum {string}
