@@ -24,29 +24,37 @@ If a technical decision is missing or cannot be implemented with available check
 
 NEW_PLAN = """Otherwise return ONLY JSON in this shape, without markdown:
 {"architecture":{"summary":"Stack, layout, interfaces, dependencies and test strategy",
-"work":{"T1":{"path":"index.html","operation":"edit","check":"calculator.ui",
+"work":{"T1":{"path":"index.html","operation":"edit","check":"calculator.ui","edit_files":[],
 "instructions":"Concrete implementation and test details for Developer and QA"}}},
 "tickets":[{"ticket_id":"T1","description":"Title — description","acceptance_criteria":["Testable result"],"dependencies":[]}]}
 Return only REMAINING tickets. Completed IDs are restored automatically. Preserve all remaining agreed
 tickets verbatim including IDs, criteria and dependencies unless the owner explicitly requested changes.
 Use sequential T1, T2 etc. in prerequisite order, referencing completed IDs where needed.
-Every remaining ID needs one work entry. Split multi-file work into dependent tickets.
+Every remaining ID needs one work entry. Split unrelated work into dependent tickets.
 """
 
-CHECKS = """One root file per ticket. Use edit on allowed existing files, create on new files.
+CHECKS = """Choose one primary root file per ticket. Use edit on allowed existing files, create on new files.
+Direct prerequisite files are read-only by default. Set edit_files to [] unless the same check
+requires changes to an existing direct prerequisite file. List only those extra paths (up to 3).
+Only calculator.integration may additionally edit server.js. Python checks may edit prerequisite .py
+files. Use completed_files and previous_checks to diagnose missing permissions. The owner must approve all edits.
+For failed_ticket, preserve the previous_design check and writable files and propose the necessary
+additional prerequisite edit. If none is needed, ask the owner to resume with the existing permissions.
 No shell commands, credentials, install steps or external packages. Only these controller checks exist:
 python.syntax and python.unittest for a .py file, node.syntax for .js, calculator.ui for index.html.
 For the calculator API use calculator.api on server.js, Node built-in http, listen on 127.0.0.1:3000,
 POST /api/sum JSON {a,b} finite numbers -> {sum}, invalid input HTTP 400, GET / serves index.html.
 For UI integration use calculator.integration on index.html with an inline script using relative fetch,
-the same JSON contract and existing element IDs. Depend on the API. Include these details in instructions.
+the same JSON contract and existing element IDs. Depend on the API. If server.js does not serve
+index.html at GET /, include "server.js" in edit_files for the integration ticket and fix both sides.
+Include these details in instructions.
 Ask before choosing an unresolved backend stack. Do not invent capabilities or change completed work.
 """
 
 FIXED_PLAN = """The approved tickets are immutable. Otherwise return ONLY one JSON object with
 the architecture key. Follow the design_template in the user data. Fill in every placeholder.
 Use exactly the ticket IDs shown in that template. Do not include tickets or completed work.
-Each work entry has exactly four strings: path, operation (create or edit), check, instructions.
+Each work entry has four strings (path, operation, check, instructions) and an edit_files array.
 Use one named check per entry. Never put a directory or a command in the path."""
 
 
@@ -78,6 +86,7 @@ def design_format(ids: list[str]) -> dict[str, Any]:
                 "enum": TaskDesign.model_json_schema()["properties"]["check"]["enum"],
             },
             "instructions": string,
+            "edit_files": {"type": "array", "items": string},
         }
     )
     design = obj({"summary": string, "work": obj(dict.fromkeys(ids, task))})
@@ -127,6 +136,7 @@ class Manager:
                                 "operation": "<create or edit>",
                                 "check": "<check name>",
                                 "instructions": "<implementation and checks>",
+                                "edit_files": [],
                             }
                             for ticket in context["tickets"]
                             if ticket["ticket_id"] not in context["completed"]

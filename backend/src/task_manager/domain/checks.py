@@ -17,6 +17,7 @@ class Evidence:
     exit_code: int
     output_digest: str
     outcome: Outcome
+    diagnostics: str = ""
 
     def require_candidate(self, sha: str | None) -> None:
         if self.candidate_sha != sha:

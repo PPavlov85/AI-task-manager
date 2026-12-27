@@ -7,6 +7,7 @@ from typing import Literal
 
 import httpx2 as http
 from openai import AsyncOpenAI
+from pydantic import Field
 from pydantic_ai.models.openrouter import OpenRouterModel, OpenRouterModelSettings
 from pydantic_ai.providers.openrouter import OpenRouterProvider
 
@@ -16,9 +17,13 @@ from task_manager.application.context import Context, Usage
 from task_manager.application.contracts import Contract
 
 
-class Edit(Contract):
+class Replacement(Contract):
     path: str
     replacement: str
+
+
+class Edit(Replacement):
+    additional: list[Replacement] = Field(default_factory=list, max_length=3)
 
 
 class Assessment(Contract):

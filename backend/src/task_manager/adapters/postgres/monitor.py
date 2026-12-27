@@ -12,12 +12,15 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from task_manager.adapters.github.merge import GitHubMerge
 from task_manager.adapters.github.pulls import Drift
+from task_manager.adapters.postgres.check_results import (
+    check_results,
+    previous_candidate,
+)
 from task_manager.adapters.postgres.events import REASONS, STATES, summary
 from task_manager.adapters.postgres.execution import Execution, load, locked, move
 from task_manager.adapters.postgres.merge import merge
 from task_manager.adapters.postgres.projects import Conflict, remember, replay
 from task_manager.adapters.postgres.pulls import candidate
-from task_manager.adapters.runner.registry import PROFILES
 from task_manager.application.context import digest, encode
 from task_manager.application.contracts import Contract
 
@@ -36,6 +39,14 @@ class Activity(BaseModel):
 class CheckResult(BaseModel):
     name: str
     outcome: str
+    detail: str | None = None
+
+
+class PreviousCandidate(BaseModel):
+    qa: str | None = None
+    attempt: int
+    head: str
+    checks: list[CheckResult]
 
 
 class Recovery(BaseModel):
@@ -53,6 +64,7 @@ class PendingRequest(BaseModel):
 
 
 class RunView(BaseModel):
+    previous: PreviousCandidate | None = None
     pending_request: PendingRequest | None = None
     history: list[Recovery]
     recovery_hold: bool
@@ -238,17 +250,6 @@ async def snapshot(db: AsyncEngine, project: int) -> dict[str, Any]:
                     "Waiting for the worker to claim the first ticket. Check worker connectivity if this continues."
                 )
             return result
-        checks = (
-            await c.execute(
-                text("""SELECT DISTINCT ON(check_id) check_id,outcome FROM checks
-            WHERE attempt_id=:id AND id>:floor AND candidate_sha=:head ORDER BY check_id,id DESC"""),
-                {
-                    "id": row.attempt_id,
-                    "head": row.candidate_sha,
-                    "floor": row.check_floor,
-                },
-            )
-        ).all()
         expired = not row.approved or row.reason == "drift"
         if row.state == "awaiting_merge" and not expired:
             current = await load(c, row.id)
@@ -304,11 +305,10 @@ async def snapshot(db: AsyncEngine, project: int) -> dict[str, Any]:
             "attempt": row.attempt,
             "head": row.candidate_sha,
             "diff": row.diff_summary,
-            "checks": [
-                {"name": x.check_id, "outcome": x.outcome}
-                for x in checks
-                if x.check_id in PROFILES
-            ],
+            "previous": await previous_candidate(c, row.id, row.attempt),
+            "checks": await check_results(
+                c, row.attempt_id, row.candidate_sha, row.check_floor
+            ),
             "qa": row.verdict,
             "approved": bool(
                 row.approved_sha and row.approved_sha == row.candidate_sha

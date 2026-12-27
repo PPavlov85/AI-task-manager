@@ -23,6 +23,21 @@ async def completed(c: AsyncConnection, project: int) -> list[str]:
     )
 
 
+async def completed_files(c: AsyncConnection, project: int) -> dict[str, str]:
+    # The current design omits completed work. Recover the actual primary
+    # file from each prerequisite's confirmed merge on this target branch.
+    rows = await c.execute(
+        text(
+            COMPLETION
+            + """
+            SELECT m.ticket_id,v.architecture->'work'->m.ticket_id->>'path' AS path
+            FROM completed m JOIN plan_revisions v USING(project_id,revision)"""
+        ),
+        {"p": project},
+    )
+    return {r.ticket_id: r.path for r in rows if r.path and permitted(r.path)}
+
+
 def validate_proposal(
     data: dict[str, Any], view: dict[str, Any]
 ) -> tuple[Architecture, Edit]:
@@ -48,6 +63,7 @@ def validate_proposal(
     available = set(view["files"] or [])
     earlier: set[str] = set()
     creators: dict[str, str] = {}
+    primary = dict(view.get("completed_files", {}))
     for i, t in enumerate(tickets, 1):
         if t.ticket_id != f"T{i}" or not set(t.dependencies) <= earlier:
             raise ValueError
@@ -55,7 +71,23 @@ def validate_proposal(
         if t.ticket_id in done:
             continue
         spec = work[t.ticket_id]
-        if not permitted(spec.path):
+        dependencies = {
+            primary[key] for key in t.dependencies if key in primary
+        } & available
+        dependencies.discard(spec.path)
+        if (
+            not permitted(spec.path)
+            or not set(spec.edit_files + spec.read_files) <= dependencies
+            or not all(permitted(path) for path in dependencies)
+        ):
+            raise ValueError
+        primary[t.ticket_id] = spec.path
+        if spec.check == "calculator.integration":
+            dependencies.add("server.js")
+        # Access to prerequisite code is read-only unless explicitly included
+        # in the file changes presented to the owner for this ticket.
+        spec.read_files = sorted(dependencies - spec.writable)
+        if len(spec.read_files) > 64:
             raise ValueError
         if spec.operation == "create":
             if spec.path in creators:
@@ -76,11 +108,14 @@ def validate_proposal(
     return result.architecture, plan
 
 
-async def guard_draft(c: AsyncConnection, p: int, *, retire: bool = False) -> None:
-    # Never discard a candidate, pending charge, owner hold or in-flight operation.
+async def guard_draft(
+    c: AsyncConnection, p: int, *, redesign: bool = False, retire: bool = False
+) -> tuple[int, int, str] | None:
+    # Only an explicit redesign may retire a failed first candidate when
+    # its correction produced no commit. Retain the checkout and all evidence.
     row = (
         await c.execute(
-            text("""SELECT id,workflow_version,state,reason,revision FROM ticket_runs
+            text("""SELECT id,workflow_version,state,reason,revision,ticket_id FROM ticket_runs
         WHERE project_id=:p AND released_at IS NULL FOR UPDATE"""),
             {"p": p},
         )
@@ -92,17 +127,22 @@ async def guard_draft(c: AsyncConnection, p: int, *, retire: bool = False) -> No
     ):
         raise Conflict
     if not row:
-        return
+        return None
     if (
         row.state != "paused"
         or row.reason != "no_changes"
         or not await c.scalar(
             text("""SELECT id FROM ticket_runs
-        WHERE id=:id AND pr_number IS NULL AND runner_token IS NULL AND corrections=0
-        AND NOT EXISTS(SELECT FROM attempts WHERE run_id=:id AND candidate_sha IS NOT NULL)
+        WHERE id=:id AND pr_number IS NULL AND runner_token IS NULL
+        AND (corrections=0 OR (:redesign AND corrections=1
+            AND EXISTS (SELECT FROM attempts a JOIN checks k ON k.attempt_id=a.id
+                AND k.candidate_sha=a.candidate_sha
+                WHERE a.run_id=:id AND a.attempt=1 AND k.outcome='failed')
+            AND EXISTS (SELECT FROM attempts WHERE run_id=:id AND attempt=2 AND candidate_sha IS NULL)))
+        AND NOT EXISTS(SELECT FROM attempts WHERE run_id=:id AND attempt>corrections AND candidate_sha IS NOT NULL)
         AND NOT EXISTS(SELECT FROM jobs WHERE run_id=:id AND state!='done')
         AND NOT EXISTS(SELECT FROM recovery_log WHERE run_id=:id AND workflow_version=:previous AND decision='hold')"""),
-            {"id": row.id, "previous": row.workflow_version - 1},
+            {"id": row.id, "previous": row.workflow_version - 1, "redesign": redesign},
         )
     ):
         raise Conflict
@@ -117,6 +157,7 @@ async def guard_draft(c: AsyncConnection, p: int, *, retire: bool = False) -> No
             resume_state=NULL,workflow_version=workflow_version+1 WHERE id=:id"""),
             {"id": row.id},
         )
+    return row.id, row.workflow_version, row.ticket_id
 
 
 async def approve_design(
@@ -127,15 +168,11 @@ async def approve_design(
         text("SELECT role_policy FROM projects WHERE id=:p"), {"p": p}
     )
     known = set(policy.get("files", []))
+    available = known | {
+        x.path for x in design.work.values() if x.operation == "create"
+    }
     for ticket, spec in design.work.items():
-        if (
-            spec.operation == "edit"
-            and spec.path not in known
-            and not any(
-                x.operation == "create" and x.path == spec.path
-                for x in design.work.values()
-            )
-        ):
+        if not (spec.writable | spec.references) <= available:
             raise Conflict
         await c.execute(
             text("""UPDATE tickets SET decisions=CAST(:details AS jsonb)
@@ -150,6 +187,11 @@ async def approve_design(
                         spec.instructions[:512],
                         spec.instructions[512:],
                         design.summary[:512],
+                        *(
+                            ["Additional edits approved: " + ", ".join(spec.edit_files)]
+                            if spec.edit_files
+                            else []
+                        ),
                     ]
                 ),
             },

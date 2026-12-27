@@ -293,3 +293,25 @@ it("can design published tickets without regenerating requirements", async () =>
     }),
   );
 });
+
+it("distinguishes additional file changes from read-only dependency context", async () => {
+  open({
+    ...draft,
+    architecture: {
+      summary: "Integration",
+      work: {
+        T2: {
+          operation: "edit",
+          path: "client.py",
+          check: "python.unittest",
+          instructions: "Align the request",
+          edit_files: ["server.py"],
+          read_files: ["types.py"],
+        },
+      },
+    },
+  });
+  expect(await screen.findByText("Also edit")).toHaveTextContent("server.py");
+  expect(screen.getByText(/Read only/)).toHaveTextContent("types.py");
+  expect(screen.getByText("Approve entire revision 1")).toBeDisabled();
+});

@@ -24,6 +24,7 @@ from task_manager.adapters.postgres.execution import SHA, Execution, locked, mov
 from task_manager.adapters.runner.registry import PROFILES
 from task_manager.adapters.workspace import files
 from task_manager.adapters.workspace.worker import LocalTool
+from task_manager.application.architecture import TaskDesign
 from task_manager.application.execution import Run
 
 
@@ -84,13 +85,14 @@ async def candidate(c: AsyncConnection, r: Run, root: Path) -> Candidate:
     expected = enabled
     if row.architecture is not None:
         design = row.architecture["work"].get(r.ticket)
-        if (
-            not design
-            or set(row.context_snapshot["files"]) != {design["path"]}
-            or design["path"] not in row.role_policy["files"]
-        ):
+        if not design:
             raise Drift
-        expected = {design["check"]}
+        spec = TaskDesign.model_validate(design)
+        if set(row.context_snapshot["files"]) != spec.writable or not (
+            spec.writable | spec.references
+        ) <= set(row.role_policy["files"]):
+            raise Drift
+        expected = {spec.check}
     if (
         required != expected
         or not required <= enabled

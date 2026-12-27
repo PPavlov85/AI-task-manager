@@ -25,6 +25,15 @@ const failures: Record<string, string> = {
   unpriced: "OpenRouter returned a reply without a confirmed cost.",
 };
 
+function CheckResults({ checks }: { checks: Schema["CheckResult"][] }) {
+  return checks.map((check) => (
+    <p key={check.name}>
+      {check.name} · {check.outcome}
+      {check.detail && <span className="checkDetail">{check.detail}</span>}
+    </p>
+  ));
+}
+
 export default function Monitor({
   openManager,
   project,
@@ -285,12 +294,31 @@ export default function Monitor({
                   </p>
                 )}
                 {r.reason === "no_changes" && (
-                  <p role="alert">
-                    Developer returned the file unchanged. No commit was made.
-                    Check whether the ticket is already complete. Resolve and
-                    resume tells the Developer to review unmet criteria and try
-                    again. This may incur a charge.
-                  </p>
+                  <div role="alert">
+                    Developer returned the file unchanged. No new commit was
+                    made.{" "}
+                    {r.previous?.checks.some((c) => c.outcome === "failed") ? (
+                      <>
+                        Review the previous failed check below. If a dependency
+                        needs editing, choose Design remaining tickets in
+                        Manager &amp; plan. Review the proposed file changes
+                        before approving the new revision. Resolve and resume
+                        retries with the current permissions. Both options may
+                        incur a charge.
+                        {openManager && (
+                          <button onClick={openManager}>
+                            Open Manager &amp; plan
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        Check whether the ticket is already complete. Resolve
+                        and resume tells the Developer to review unmet criteria
+                        and try again. This may incur a charge.
+                      </>
+                    )}
+                  </div>
                 )}
                 {r.reason === "infrastructure" && (
                   <p role="alert">
@@ -321,20 +349,30 @@ export default function Monitor({
                     )}
                   </p>
                 )}
-                <h3>Candidate</h3>
-                <code>{r.head ?? "No commit yet"}</code>
-                <p>
-                  {r.diff
-                    ? `Files · ${r.diff.added} added · ${r.diff.modified} modified · ${r.diff.deleted} deleted`
-                    : "Diff unavailable"}
-                </p>
-                {r.checks.map((c) => (
-                  <p key={c.name}>
-                    {c.name} · {c.outcome}
+                <div role="group" aria-label="Current candidate">
+                  <h3>Candidate</h3>
+                  <code>{r.head ?? "No commit yet"}</code>
+                  <p>
+                    {r.diff
+                      ? `Files · ${r.diff.added} added · ${r.diff.modified} modified · ${r.diff.deleted} deleted`
+                      : "Diff unavailable"}
                   </p>
-                ))}
-                {!r.checks.length && <p>No current checks</p>}
-                <p>QA · {r.qa ?? "Pending"}</p>
+                  <CheckResults checks={r.checks} />
+                  {!r.checks.length && <p>No current checks</p>}
+                  <p>QA · {r.qa ?? "Pending"}</p>
+                </div>
+                {r.previous && (
+                  <div
+                    role="group"
+                    aria-label="Previous candidate"
+                    className="previousCandidate"
+                  >
+                    <h3>Previous candidate · Attempt {r.previous.attempt}</h3>
+                    <code>{r.previous.head}</code>
+                    <CheckResults checks={r.previous.checks} />
+                    {r.previous.qa && <p>QA · {r.previous.qa}</p>}
+                  </div>
+                )}
                 {r.state === "awaiting_merge" && (
                   <p>
                     {r.approved

@@ -429,8 +429,12 @@ async def scenario(
         )
         await p.get_by_text("Pending owner approval").wait_for()
         await p.get_by_text("Attempt 2", exact=False).wait_for()
-        await p.get_by_text("fixture.add · passed").wait_for()
-        await p.get_by_text("QA · accept").wait_for()
+        current = p.get_by_role("group", name="Current candidate")
+        previous = p.get_by_role("group", name="Previous candidate")
+        await current.get_by_text("fixture.add · passed").wait_for()
+        await current.get_by_text("QA · accept").wait_for()
+        await previous.get_by_text("fixture.add · passed").wait_for()
+        await previous.get_by_text("QA · reject").wait_for()
         assert [x for n, x in world.publication if n == "alpha"] == [
             "issue1",
             "card1",

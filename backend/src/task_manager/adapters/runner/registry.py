@@ -7,7 +7,7 @@ from hashlib import sha256
 from pathlib import Path
 from types import MappingProxyType
 
-from task_manager.adapters.runner.calculator import API, NODE
+from task_manager.adapters.runner.calculator import API, NODE, failure_codes
 from task_manager.adapters.runner.docker import FIXTURE, IMAGE, Profile, execute
 from task_manager.adapters.workspace.files import LIMIT, document, git, permitted
 from task_manager.domain.checks import Evidence, Outcome
@@ -120,6 +120,11 @@ def snapshot(
         contents = read_git("cat-file", "blob", blob)
         document(contents)
         result[name] = contents
+    if check_id == "calculator.api":
+        # Verify the static route before a dependent UI ticket runs.
+        result["index.html"] = (
+            b"<!doctype html><title>Calculator contract fixture</title>"
+        )
     if check_id == "fixture.add":
         if MODULE not in result or result.get(TEST, ACCEPTANCE) != ACCEPTANCE:
             raise ValueError("expected the trusted fixture")
@@ -181,4 +186,8 @@ def check(
         result.exit_code,
         sha256(result.output).hexdigest(),
         outcome,
+        failure_codes(result.output)
+        if outcome == Outcome.FAILED
+        and check_id in ("calculator.api", "calculator.integration")
+        else "",
     )

@@ -141,14 +141,15 @@ field('calculate').addEventListener('click',async()=>{
 def test_calculator_architecture() -> None:
     def run(profile: str, server: bytes, ui: bytes | None = None) -> int:
         files = {"server.js": server}
-        if ui:
-            files["index.html"] = ui
+        files["index.html"] = ui or b"<h1>Test</h1>"
         result = execute("a" * 40, files, PROFILES[profile], 10)
         assert not result.timed_out
         return result.exit_code
 
     assert run("calculator.api", SERVER) == 0
     assert run("calculator.api", SERVER.replace(b"a+b", b"a-b")) == 1
+    placeholder = SERVER.replace(b"require('fs').readFileSync('index.html')", b"'API'")
+    assert run("calculator.api", placeholder) == 1
     assert run("calculator.integration", SERVER, UI) == 0
     assert (
         run("calculator.integration", SERVER, UI.replace(b"/api/sum", b"/wrong")) == 1
@@ -178,3 +179,98 @@ def test_design_format_and_wrappers() -> None:
     for invalid in ['{"question":', "{}{}", "text {}"]:
         with pytest.raises(json.JSONDecodeError):
             parse_architect(invalid)
+
+
+def test_diagnostics_never_replay_untrusted_output() -> None:
+    from task_manager.adapters.runner.calculator import describe, failure_codes
+
+    raw = b"failed:page\nfailed:request\nfailed:private-text\nprivate-text"
+    codes = failure_codes(raw)
+    assert codes == "page,request"
+    detail = describe("calculator.integration", "failed", codes + ",private-text")
+    assert detail and "GET /" in detail and "numeric fields a and b" in detail
+    assert "private-text" not in detail
+    assert describe("calculator.integration", "passed", codes) is None
+    legacy = describe("calculator.integration", "failed", "")
+    assert legacy and "No detailed assertion" in legacy and "POST /api/sum" in legacy
+
+
+def test_extra_permissions_require_a_direct_dependency_and_a_matching_check() -> None:
+    data: dict[str, Any] = {
+        "tickets": [
+            {
+                "ticket_id": "T1",
+                "description": "API",
+                "acceptance_criteria": ["sum"],
+                "dependencies": [],
+            },
+            {
+                "ticket_id": "T2",
+                "description": "UI",
+                "acceptance_criteria": ["use API"],
+                "dependencies": ["T1"],
+            },
+        ],
+        "architecture": {
+            "summary": "Calculator",
+            "work": {
+                "T1": {
+                    "path": "server.js",
+                    "operation": "edit",
+                    "check": "calculator.api",
+                    "instructions": "Serve API",
+                },
+                "T2": {
+                    "path": "index.html",
+                    "operation": "edit",
+                    "check": "calculator.integration",
+                    "instructions": "Use API",
+                },
+            },
+        },
+    }
+    view = {
+        "completed": [],
+        "tickets": [],
+        "version": 1,
+        "files": ["server.js", "index.html", "other.js"],
+    }
+    design, _ = validate_proposal(data, view)
+    assert design.work["T2"].read_files == ["server.js"]
+    assert design.work["T2"].writable == {"index.html"}
+    task = data["architecture"]["work"]["T2"]
+    for names in [
+        ["../server.js"],
+        ["index.html"],
+        ["other.js"],
+        ["server.js", "server.js"],
+    ]:
+        task["edit_files"] = names
+        with pytest.raises(ValueError):
+            validate_proposal(data, view)
+    task["edit_files"] = ["server.js"]
+    design, _ = validate_proposal(data, view)
+    assert design.work["T2"].writable == {"index.html", "server.js"}
+    assert not design.work["T2"].references
+    data["tickets"][1]["dependencies"] = []
+    with pytest.raises(ValueError):
+        validate_proposal(data, view)
+
+
+def test_validate_all_replacements_before_writing() -> None:
+    from task_manager.adapters.workspace.files import document
+    from task_manager.worker.candidate import changes
+    from task_manager.worker.roles import Edit, Replacement
+
+    docs = {"index.html": document(UI)}
+    for path in ["server.js", "index.html"]:
+        with pytest.raises(PermissionError):
+            changes(
+                Edit(
+                    path="index.html",
+                    replacement="change",
+                    additional=[Replacement(path=path, replacement="other")],
+                ),
+                docs,
+            )
+    assert not changes(Edit(path="index.html", replacement=UI.decode()), docs)
