@@ -97,3 +97,50 @@
   font-size: 0.88rem;
   margin-top: 8px;
 }
+.usageStats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr));
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.usageStats div {
+  background: #f6f6fe;
+  border-radius: 10px;
+  padding: 12px;
+}
+.usageStats dt {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.usageStats dd {
+  margin: 6px 0 0;
+  font-weight: 650;
+}
+.roleUsage {
+  margin: 16px 0 24px;
+  font-size: 0.88rem;
+}
+.roleUsage summary {
+  cursor: pointer;
+  color: var(--purple);
+  font-weight: 600;
+}
+.roleUsage div {
+  overflow: auto;
+}
+.roleUsage table {
+  width: 100%;
+  margin: 12px 0;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.roleUsage :is(th, td) {
+  text-align: right;
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+.roleUsage th:first-child {
+  text-align: left;
+  text-transform: capitalize;
+}

@@ -2395,6 +2395,9 @@ async def autorun_scenario(url: URL, root: Path, patch: pytest.MonkeyPatch) -> N
 
         done = await worker_snapshot(db, 2)
         assert done["run"] is None
+        report = done["completion"]
+        assert report["totals"]["calls"] == sum(r["calls"] for r in report["roles"]) > 0
+        assert report["totals"]["known_cost"] == done["known"]
         assert [t["ticket_id"] for t in done["completion"]["tickets"]] == ["A", "B"]
         assert peak == 2 and len(merges) == 2 and len(remotes) == 2
         assert calls.count(("3A", "developer")) == 1 and len(calls) == 21

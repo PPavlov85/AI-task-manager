@@ -434,6 +434,9 @@ export interface components {
         };
         /** Completion */
         Completion: {
+            totals: components["schemas"]["UsageSummary"];
+            /** Roles */
+            roles: components["schemas"]["UsageSummary"][];
             /** Revision */
             revision: number;
             /** Branch */
@@ -817,6 +820,23 @@ export interface components {
             owner: string;
             /** Manager */
             manager: components["schemas"]["Brief"] | string;
+        };
+        /** UsageSummary */
+        UsageSummary: {
+            /** Role */
+            role: string | null;
+            /** Calls */
+            calls: number;
+            /** Input Tokens */
+            input_tokens: number | null;
+            /** Output Tokens */
+            output_tokens: number | null;
+            /** Missing Tokens */
+            missing_tokens: number;
+            /** Known Cost */
+            known_cost: string | null;
+            /** Missing Cost */
+            missing_cost: number;
         };
         /** UsageView */
         UsageView: {
