@@ -90,7 +90,10 @@ def validate_proposal(
         if len(spec.read_files) > 64:
             raise ValueError
         if spec.operation == "create":
-            if spec.path in creators:
+            if spec.path in creators or any(
+                other.startswith(spec.path + "/") or spec.path.startswith(other + "/")
+                for other in available
+            ):
                 raise ValueError
             creators[spec.path] = t.ticket_id
             available.add(spec.path)

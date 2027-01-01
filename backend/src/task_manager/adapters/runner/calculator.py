@@ -39,6 +39,9 @@ def describe(profile: str, outcome: str, codes: str) -> str | None:
         )
     return {
         "calculator.ui": "Check for two numeric inputs, a Calculate button and a result area.",
+        "web.static": "Check for HTML tags or CSS declarations with balanced delimiters.",
+        "node.manifest": "Use a valid package.json with only approved exact dependencies and no scripts.",
+        "node.test": "Run at least one passing node:test case with only approved source dependencies.",
         "node.syntax": "Fix JavaScript syntax errors in the selected file.",
         "python.syntax": "Verify that all selected Python files compile.",
         "python.unittest": "Verify that unittest discovers tests and they all pass.",

@@ -282,16 +282,15 @@ async def work(
     docs: dict[str, files.Document | None] = {}
     for name in names:
         try:
+            docs[name] = await local(files.read, path, name)
             if (
                 dev
                 and row.design
                 and name == row.design["path"]
                 and row.design["operation"] == "create"
                 and not r.corrections
-                and (path / name).exists()
             ):
                 raise PermissionError
-            docs[name] = await local(files.read, path, name)
         except FileNotFoundError:
             if (
                 (
@@ -303,7 +302,7 @@ async def work(
                 )
                 or not dev
                 or name not in row.role_policy.get("create", [])
-                or "/" in name
+                or ("/" in name and not design)
             ):
                 raise
             docs[name] = None
@@ -320,6 +319,12 @@ async def work(
                 check_names = names.union(["server.js"])
             elif profile == "python.unittest":
                 check_names = names.union(n for n in references if n.endswith(".py"))
+            elif profile == "node.test":
+                check_names = names.union(
+                    n
+                    for n in references
+                    if n.endswith((".js", ".cjs", ".mjs", "package.json"))
+                )
             await charge(db, r)
             runner = uuid4().hex
             async with locked(db, r, "verifying") as c:
@@ -330,9 +335,21 @@ async def work(
                     {**vars(r), "token": runner},
                 ):
                     return
-            result = await local(
-                check, path, r.head, check_names, profile, timeout, runner
-            )
+            if profile == "node.manifest" and design:
+                result = await local(
+                    check,
+                    path,
+                    r.head,
+                    check_names,
+                    profile,
+                    timeout,
+                    runner,
+                    tuple(design.packages),
+                )
+            else:
+                result = await local(
+                    check, path, r.head, check_names, profile, timeout, runner
+                )
             result.require_candidate(r.head)
             async with locked(db, r, r.state) as c:
                 if not c or not await c.scalar(
@@ -423,6 +440,10 @@ async def work(
             "diff": {n: await local(files.diff, path, r.base, n) for n in names},
         }
         instruction = "Assess the diff and checks against all criteria. Echo the exact candidate SHA."
+    if design:
+        extra["approved_design"] = design.model_dump(exclude_defaults=True)
+        if design.check == "node.manifest":
+            instruction += " Use only name, version, private, type and dependencies fields. Dependencies must exactly match approved packages, each with its exact version. No scripts."
     payload = safe(encode({"ticket": ctx.payload, "workspace": extra}))
     if len(payload.encode()) > MAX_BYTES:
         raise ValueError

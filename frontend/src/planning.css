@@ -293,3 +293,22 @@
 .technicalScope p {
   margin: 8px 0;
 }
+.designFiles {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 12px;
+}
+.designFiles li {
+  border-top: 1px solid var(--line);
+  padding: 10px 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+}
+.designFiles span {
+  color: var(--purple);
+  font-weight: 600;
+}
+.designFiles small {
+  grid-column: 2;
+}

@@ -2724,13 +2724,29 @@ async def restore_timeline(url: URL, container: str, root: Path) -> None:
 
 
 @pytest.mark.docker
+@pytest.mark.parametrize(
+    "target,check_id",
+    [
+        ("server.js", "calculator.api"),
+        ("src/services/sum.js", "node.syntax"),
+        ("app/package.json", "node.manifest"),
+    ],
+)
 def test_architect_handoff(
-    disposable_url: URL, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    disposable_url: URL,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    target: str,
+    check_id: str,
 ) -> None:
-    asyncio.run(architect_handoff(disposable_url, tmp_path, monkeypatch))
+    asyncio.run(
+        architect_handoff(disposable_url, tmp_path, monkeypatch, target, check_id)
+    )
 
 
-async def architect_handoff(url: URL, root: Path, patch: pytest.MonkeyPatch) -> None:
+async def architect_handoff(
+    url: URL, root: Path, patch: pytest.MonkeyPatch, target: str, check_id: str
+) -> None:
     from decimal import Decimal
 
     from task_manager.adapters.agents.planning import OfflinePlanning
@@ -2740,6 +2756,7 @@ async def architect_handoff(url: URL, root: Path, patch: pytest.MonkeyPatch) -> 
     from task_manager.application.context import Usage
     from task_manager.application.planning import DiscussionDenied, Generation, Version
 
+    manifest = check_id == "node.manifest"
     db = engine(url)
     try:
         async with db.begin() as c:
@@ -2791,13 +2808,15 @@ async def architect_handoff(url: URL, root: Path, patch: pytest.MonkeyPatch) -> 
                 "work": {
                     "T2": {
                         "operation": "create",
-                        "path": "server.js",
+                        "path": target,
                         "instructions": "POST /api/sum",
-                        "check": "calculator.api",
+                        "check": check_id,
                     }
                 },
             },
         }
+        if manifest:
+            answer["architecture"]["work"]["T2"]["packages"] = ["react@19.2.0"]
         answer["tickets"] = [{"description": "ignore model rewrite"}]
         answer["architecture"]["work"]["T1"] = {"ignored": True}
         for _ in range(2):
@@ -2838,7 +2857,7 @@ async def architect_handoff(url: URL, root: Path, patch: pytest.MonkeyPatch) -> 
         async with db.begin() as c:
             assert await c.scalar(
                 text("select role_policy->'create' from projects")
-            ) == ["server.js"]
+            ) == [target]
             await c.execute(
                 text("""
                 UPDATE publication_jobs SET state='done' WHERE revision=2;
@@ -2865,7 +2884,7 @@ async def architect_handoff(url: URL, root: Path, patch: pytest.MonkeyPatch) -> 
             assert await c.scalar(
                 text("select required_checks from ticket_runs where id=:id"),
                 {"id": r.id},
-            ) == ["calculator.api"]
+            ) == [check_id]
 
         def clone(
             path: Path, url: str, token: SecretStr, run: Run, branch: str
@@ -2876,12 +2895,15 @@ async def architect_handoff(url: URL, root: Path, patch: pytest.MonkeyPatch) -> 
             body = json.loads(ctx.payload)
             ticket = json.loads(body["ticket"])
             assert "POST /api/sum" in ticket["decisions"]
+            assert body["workspace"]["approved_design"]["path"] == target
             result: Contract
             if ctx.role == "developer":
-                assert body["workspace"]["files"] == {"server.js": ""}
+                assert body["workspace"]["files"] == {target: ""}
                 result = Replacement(
-                    path="server.js",
-                    replacement=SERVER.decode(),
+                    path=target,
+                    replacement='{"dependencies":{"react":"19.2.0"}}'
+                    if manifest
+                    else SERVER.decode(),
                 )
             else:
                 result = Assessment(

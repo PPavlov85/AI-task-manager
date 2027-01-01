@@ -280,7 +280,7 @@ it("binds architecture, file permissions and checks to the plan review", async (
     },
   });
   expect(await screen.findByText("Built-in Node HTTP server")).toBeVisible();
-  expect(screen.getByText("server.js")).toBeVisible();
+  expect(screen.getAllByText("server.js")).toHaveLength(2);
   expect(screen.getByText(/Required check · calculator.api/)).toBeVisible();
   expect(screen.getByText("Completed in an earlier revision")).toBeVisible();
   const button = screen.getByText("Approve entire revision 1");
@@ -366,4 +366,32 @@ it("blocks generation during execution while keeping discussion available", asyn
     await screen.findByText("Generate plan from conversation"),
   ).toBeDisabled();
   expect(screen.getByLabelText("Message Manager")).toBeEnabled();
+});
+it("presents the proposed file layout and exact packages before approval", async () => {
+  open({
+    ...draft,
+    architecture: {
+      summary: "Nested app",
+      work: {
+        T1: {
+          path: "app/package.json",
+          operation: "create",
+          check: "node.manifest",
+          instructions: "Define packages",
+          packages: ["react@19.2.0"],
+        },
+        T2: {
+          path: "app/src/main.mjs",
+          operation: "create",
+          check: "node.syntax",
+          instructions: "Implement app",
+          read_files: ["app/package.json"],
+        },
+      },
+    },
+  });
+  expect(await screen.findByText("Dependency · react@19.2.0")).toBeVisible();
+  expect(screen.getByText(/Read only/)).toHaveTextContent("app/package.json");
+  expect(screen.getByText(/Missing folders are created/)).toBeVisible();
+  expect(screen.getByText("Approve entire revision 1")).toBeDisabled();
 });

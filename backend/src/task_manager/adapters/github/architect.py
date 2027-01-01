@@ -42,7 +42,9 @@ async def sources(context: dict[str, Any]) -> dict[str, Any]:
             if not re.fullmatch("[0-9a-f]{40}", sha):
                 raise ValueError
             tree = (
-                (await client.get(f"{repo}/git/trees/{sha}")).raise_for_status().json()
+                (await client.get(f"{repo}/git/trees/{sha}?recursive=1"))
+                .raise_for_status()
+                .json()
             )
             files: dict[str, str] = {}
             for item in tree["tree"]:

@@ -477,7 +477,7 @@ function Review({
               {needsDiscussion
                 ? "All tickets are merged. Discuss new requirements with the Manager to generate another plan."
                 : view.discussion
-                  ? "The Architect uses your saved chat and selected project files to propose a design and tickets. Answer any questions here, then generate again."
+                  ? "The Architect can propose new files and folders from this conversation. Review the paths, dependencies and checks before approving."
                   : "Offline planner · Each message creates a new draft."}
             </small>
             <button
@@ -538,10 +538,31 @@ function Review({
                 <div className="architecture">
                   <strong>Architecture</strong>
                   <p>{view.architecture.summary}</p>
+                  <h3>Proposed files and checks</h3>
+                  <ul className="designFiles">
+                    {Object.entries(view.architecture.work).map(
+                      ([id, spec]) => (
+                        <li key={id}>
+                          <span>
+                            {id} ·{" "}
+                            {spec.operation === "create" ? "Create" : "Edit"}
+                          </span>
+                          <code>{spec.path}</code>
+                          <small>{spec.check}</small>
+                          {spec.edit_files?.map((path) => (
+                            <small key={path}>Also edit {path}</small>
+                          ))}
+                          {spec.packages?.map((pkg) => (
+                            <small key={pkg}>Dependency · {pkg}</small>
+                          ))}
+                        </li>
+                      ),
+                    )}
+                  </ul>
                   <small>
-                    Approval authorizes the listed file changes and checks.
-                    Discuss design changes with the Manager and regenerate
-                    before approval.
+                    Approval authorizes only the listed file changes and checks.
+                    Missing folders are created automatically. Discuss design
+                    changes with the Manager and regenerate before approval.
                   </small>
                 </div>
               )}
@@ -660,6 +681,18 @@ function Review({
                               Read only · <code>{name}</code>
                             </p>
                           ))}
+                          {design.check === "node.manifest" && (
+                            <p>
+                              Checks validate the approved dependency versions
+                              offline. Packages are not installed.
+                            </p>
+                          )}
+                          {design.check === "web.static" && (
+                            <p>
+                              This check verifies file structure. Visual
+                              behavior needs a separate review.
+                            </p>
+                          )}
                           <p>{design.instructions}</p>
                           <small>Required check · {design.check}</small>
                         </div>

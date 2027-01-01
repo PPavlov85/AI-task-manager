@@ -6,14 +6,28 @@ from pydantic import Field, model_validator
 
 from task_manager.application.contracts import Contract, Text, Ticket
 
-RootFile = Annotated[Text, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$")]
+ProjectFile = Annotated[
+    Text,
+    Field(
+        max_length=256,
+        pattern=r"^[a-zA-Z0-9_][a-zA-Z0-9_.-]*(/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*$",
+    ),
+]
+Package = Annotated[
+    Text,
+    Field(
+        max_length=128,
+        pattern=r"^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*@[0-9]+\.[0-9]+\.[0-9]+$",
+    ),
+]
 
 
 class TaskDesign(Contract):
-    path: RootFile
-    edit_files: list[RootFile] = Field(default_factory=list, max_length=3)
-    read_files: list[RootFile] = Field(default_factory=list, max_length=64)
+    path: ProjectFile
+    edit_files: list[ProjectFile] = Field(default_factory=list, max_length=3)
+    read_files: list[ProjectFile] = Field(default_factory=list, max_length=64)
 
+    packages: list[Package] = Field(default_factory=list, max_length=16)
     operation: Literal["create", "edit"]
     check: Literal[
         "calculator.ui",
@@ -22,6 +36,9 @@ class TaskDesign(Contract):
         "python.syntax",
         "python.unittest",
         "node.syntax",
+        "node.test",
+        "node.manifest",
+        "web.static",
     ]
     instructions: Annotated[Text, Field(max_length=1024)]
 
@@ -39,7 +56,30 @@ class TaskDesign(Contract):
     def compatible(self) -> "TaskDesign":
         if self.check.startswith("python.") and not self.path.endswith(".py"):
             raise ValueError("Python file required")
-        if self.check == "node.syntax" and not self.path.endswith(".js"):
+        if any(
+            part.lower() == "node_modules" or len(part) > 96
+            for name in self.writable | self.references
+            for part in name.split("/")
+        ):
+            raise ValueError("Invalid project path")
+        if self.check == "web.static" and not self.path.endswith((".html", ".css")):
+            raise ValueError("HTML or CSS required")
+        if self.check == "node.manifest":
+            if self.path.split("/")[-1] != "package.json" or len(
+                {p.rsplit("@", 1)[0] for p in self.packages}
+            ) != len(self.packages):
+                raise ValueError(
+                    "Expected package.json and distinct pinned dependencies"
+                )
+        elif self.packages:
+            raise ValueError("Declare packages only on a manifest ticket")
+        if self.check == "node.test" and not self.path.endswith(
+            (".test.js", ".test.mjs", ".test.cjs")
+        ):
+            raise ValueError("Node test file required")
+        if self.check == "node.syntax" and not self.path.endswith(
+            (".js", ".cjs", ".mjs")
+        ):
             raise ValueError("JavaScript file required")
         if self.check.startswith("calculator.") and self.path != (
             "server.js" if self.check == "calculator.api" else "index.html"

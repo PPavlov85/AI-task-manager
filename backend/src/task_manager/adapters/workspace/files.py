@@ -100,13 +100,20 @@ def document(raw: bytes) -> Document:
 
 
 @contextmanager
-def parent(root: Path, name: str) -> Iterator[tuple[int, str]]:
+def parent(
+    root: Path, name: str, *, create_dirs: bool = False
+) -> Iterator[tuple[int, str]]:
     if not permitted(name):
         raise PermissionError("path denied")
     *parts, leaf = name.split("/")
     fd = os.open(root, DIR)
     try:
         for part in parts:
+            if create_dirs:
+                try:
+                    os.mkdir(part, mode=0o700, dir_fd=fd)
+                except FileExistsError:
+                    pass
             child = os.open(part, DIR, dir_fd=fd)
             os.close(fd)
             fd = child
@@ -131,7 +138,7 @@ def read(root: Path, name: str) -> Document:
 
 def create(root: Path, name: str, replacement: str) -> None:
     updated = document(replacement.encode())
-    with parent(root, name) as (fd, leaf):
+    with parent(root, name, create_dirs=True) as (fd, leaf):
         handle = os.open(
             leaf, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=fd
         )
