@@ -9,6 +9,7 @@ class Settings(BaseModel):
     worker_poll_seconds: float = Field(default=2, gt=0, le=3600)
     worker_concurrency: int = Field(default=2, ge=1, le=16)
     worker_lease_seconds: float = Field(default=30, ge=1, le=3600)
+    web_check_timeout: float = Field(default=25, gt=0, le=30)
     check_timeout: float = Field(default=10, gt=0, le=30)
 
 

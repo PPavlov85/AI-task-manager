@@ -12,6 +12,7 @@ from task_manager.adapters.runner import web
 from task_manager.adapters.runner.calculator import API, NODE, failure_codes
 from task_manager.adapters.runner.docker import FIXTURE, IMAGE, Profile, execute
 from task_manager.adapters.workspace.files import LIMIT, document, git, permitted
+from task_manager.application.architecture import WEB_ENTRIES, WEB_PACKAGES
 from task_manager.domain.checks import Evidence, Outcome
 from task_manager.domain.fixture import ACCEPTANCE, MODULE, TEST
 
@@ -41,12 +42,16 @@ page.close()
 assert page.fields >= 2 and page.button and page.result
 """
 
+WEB_RUNNER = Profile(NODE, ("node", "/tools/build.cjs"), web_tools=True)
+
 PROFILES = MappingProxyType(
     {
         "fixture.add": FIXTURE,
         "node.syntax": Profile(NODE, ("node", "-e", web.NODE_SYNTAX)),
         "node.test": Profile(NODE, ("node", "-e", web.NODE_TEST)),
         "node.manifest": Profile(IMAGE, ("python", "-IB", "-c", web.MANIFEST)),
+        "web.install": WEB_RUNNER,
+        "web.build": WEB_RUNNER,
         "web.static": Profile(IMAGE, ("python", "-IB", "-c", web.STATIC)),
         "calculator.api": Profile(NODE, ("node", "-e", API, "api")),
         "calculator.integration": Profile(NODE, ("node", "-e", API, "integration")),
@@ -109,6 +114,19 @@ def snapshot(
             )
         ):
             raise ValueError("Expected Node tests and approved dependencies")
+    elif check_id == "web.install":
+        if names != {"package.json"}:
+            raise ValueError("Root package.json required")
+    elif check_id == "web.build":
+        if (
+            not 2 <= len(names) <= 65
+            or "package.json" not in names
+            or not all(
+                n == "package.json" or n.endswith((*WEB_ENTRIES, ".css", ".cjs"))
+                for n in names
+            )
+        ):
+            raise ValueError("Expected root manifest and approved web sources")
     elif check_id == "web.static":
         if len(names) != 1 or not next(iter(names)).endswith((".html", ".css")):
             raise ValueError("Expected a web asset")
@@ -156,6 +174,7 @@ def check(
     timeout: float,
     token: str | None = None,
     packages: tuple[str, ...] = (),
+    entry: str | None = None,
 ) -> Evidence:
     profile = PROFILES.get(check_id)
     if profile is None:
@@ -174,6 +193,20 @@ def check(
         if check_id == "node.manifest":
             sources["approved.json"] = json.dumps(
                 dict(p.rsplit("@", 1) for p in packages)
+            ).encode()
+        if profile.web_tools:
+            if (
+                not entry
+                or entry not in sources
+                or (check_id == "web.build" and not entry.endswith(WEB_ENTRIES))
+                or not set(packages).issubset(WEB_PACKAGES)
+            ):
+                raise ValueError("Unapproved build inputs")
+            sources[".approval.json"] = json.dumps(
+                {
+                    "entry": entry,
+                    "dependencies": dict(p.rsplit("@", 1) for p in packages),
+                }
             ).encode()
         result = execute(sha, sources, profile, remaining, token)
     except (TimeoutError, subprocess.TimeoutExpired):

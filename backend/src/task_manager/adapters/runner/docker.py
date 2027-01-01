@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from task_manager.adapters.runner import packages
 from task_manager.domain.fixture import ACCEPTANCE, MODULE, TEST, Candidate, Check
 
 __all__ = ["IMAGE", "OUTPUT_LIMIT", "Check", "run"]
@@ -39,6 +40,7 @@ def _collect(
 class Profile:
     image: str
     command: tuple[str, ...]
+    web_tools: bool = False
 
     def __post_init__(self) -> None:
         if not re.fullmatch(r"[a-z0-9._/-]+@sha256:[0-9a-f]{64}", self.image):
@@ -93,6 +95,11 @@ def execute(
 
         # Empty client config prevents automatic injection of host proxy credentials.
         docker = ["docker", "--config", root]
+        mounts: list[str] = []
+        if profile.web_tools:
+            tools = Path(root) / "tools"
+            packages.stage(tools)
+            mounts = ["--mount", f"type=bind,src={tools},dst=/tools,readonly"]
         args = [
             *docker,
             "run",
@@ -107,11 +114,14 @@ def execute(
             "--read-only",
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges",
-            "--memory=128m",
+            "--memory=768m" if profile.web_tools else "--memory=128m",
             "--cpus=1",
             "--pids-limit=32",
             "--log-driver=none",
-            "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777",
+            "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=256m,mode=1777"
+            if profile.web_tools
+            else "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777",
+            *mounts,
             "--mount",
             f"type=bind,src={snapshot},dst=/fixture,readonly",
             "--workdir=/fixture",

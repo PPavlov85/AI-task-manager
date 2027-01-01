@@ -1,0 +1,19 @@
+{
+  "name": "task-manager-offline-builder",
+  "private": true,
+  "dependencies": {
+    "dayjs": "1.11.23",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "typescript": "5.9.3",
+    "vue": "3.5.49",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vue/compiler-sfc": "3.5.49",
+    "esbuild-wasm": "0.28.2",
+    "vue-tsc": "3.4.5"
+  }
+}

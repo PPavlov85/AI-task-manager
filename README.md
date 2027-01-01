@@ -635,7 +635,7 @@ in Manager chat. Answer it, then repeat the planning action. Questions and inval
 proposals leave the existing plan intact.
 
 Review the architecture, paths, operations and named checks in the draft.
-Each ticket has one primary root file. The Developer can read screened excerpts
+Each ticket has one primary file, which can be in a subdirectory. The Developer can read screened excerpts
 from the approved files of direct prerequisites. **Also edit** lists extra files
 the Architect proposes changing in the same commit. The whole-plan approval
 authorizes those changes. The integration check covers `index.html` and
@@ -652,8 +652,7 @@ A failed candidate can be retired this way only if the correction produced no
 commit, no PR exists and no operation or hold is pending. Review the new scope,
 approve the entire revision and start execution explicitly after publication.
 
-Only the controller selects runner commands. Unsupported frameworks and package
-installation require additional trusted runner profiles.
+Only the controller selects runner commands. See the isolated web checks below for package and framework support.
 
 For the calculator service, the Node profiles use a pinned image. Preload it
 with the image pull in `make quality` before starting the worker.
@@ -663,3 +662,17 @@ It also checks that GET / serves a supplied test page. `calculator.integration`
 verifies GET / against the committed index.html, runs its inline click handler
 with a small DOM test double and checks the POST request and displayed result. It does not test
 browser rendering. The container runs without external networking.
+
+### Isolated web checks
+
+Prepare the worker account with `make web-packages` and the pinned Node image from `make quality`. The Make target downloads missing npm archives to `~/.cache/ai-task-manager/web-packages/` and verifies them against the controller lock. No package is unpacked on the host. A missing or corrupt archive stops a check. Restore it with the same Make target before resuming.
+
+In Manager & plan request a React, Vue or TypeScript project. Review the versions, dependencies and entry paths before approving the whole plan. The Architect can propose the following sequence.
+
+1. Create root `package.json` with `web.install`. Use exact dependencies from the controller catalog in `backend/src/task_manager/adapters/runner/toolchain/package.json`. For React DOM include both React and React DOM. Use the `dependencies` object and optionally `name`, `version`, `private` and `type`. Scripts and other fields are rejected.
+2. Build components or modules with `web.build`. Each build must depend directly on the manifest ticket and each source or CSS ticket it imports. For example, a React entry importing a card component needs both the manifest and card as prerequisites.
+3. Review the Docker check and QA result in Execution. Each check discards installed packages and build outputs when it finishes. A passing build verifies compilation and bundling. It does not host the app or test browser behavior.
+
+The runtime catalog is limited to React, React DOM, Vue, TypeScript, Day.js and Zod. Adding a dependency requires a controller change to the catalog and lockfile, a review of transitive packages and install hooks, and an isolated test. Repository-supplied install commands, custom compiler configuration and plugins are unsupported.
+
+For a stable working directory, keep your own clone under `~/projects/<repository>/`. Reserve separate disposable clones for the worker. Moving an active worker checkout breaks its recorded path and recovery checks.

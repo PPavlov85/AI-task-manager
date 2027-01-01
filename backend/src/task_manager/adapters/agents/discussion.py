@@ -11,7 +11,7 @@ from pydantic import SecretStr
 
 from task_manager.adapters.github.architect import sources
 from task_manager.adapters.github.board_issues import count_issues
-from task_manager.application.architecture import TaskDesign
+from task_manager.application.architecture import WEB_PACKAGES, TaskDesign
 from task_manager.application.context import MAX_BYTES, Usage, encode
 from task_manager.application.planning import DiscussionDenied
 
@@ -33,13 +33,20 @@ Use sequential T1, T2 etc. in prerequisite order, referencing completed IDs wher
 Every remaining ID needs one work entry. Split unrelated work into dependent tickets.
 """
 
-PROJECT_FILES = """allowed_files lists previously authorized files, not a restriction on new proposals.
+PROJECT_FILES = (
+    """allowed_files lists previously authorized files, not a restriction on new proposals.
 The Architect may propose new files in nested folders (for example src/components/view.js, public/styles.css,
 tests/view.test.js). No manual permission changes are needed. Owner approval grants only the listed paths.
 The worker creates parent directories. Discuss structure, ticket dependencies and tests before approval.
-Supported files: Python, JS, MJS, CJS, HTML, CSS and package.json. Dependencies may be declared with
-exact versions. Checks are offline, without package installation or builds. Do not promise framework
-builds, JSX or TypeScript support. If unsupported tooling is essential, ask about alternatives."""
+Supported files include Python, JS, HTML, CSS and package.json. The worker supports isolated React JSX/TSX,
+Vue 3 single-file components and TypeScript builds using web.install then web.build. Builds verify source,
+not hosting or visual behavior. Only these pinned npm dependencies can be installed: """
+    + ", ".join(WEB_PACKAGES)
+    + """.
+Ask about alternatives if a required dependency is outside the catalog. No network, lifecycle scripts,
+custom build commands, repository configuration or plugins are allowed in the runner."""
+)
+
 
 CHECKS = (
     PROJECT_FILES
@@ -48,9 +55,14 @@ Choose one primary relative file path per ticket. Use edit on allowed existing f
 Split new files into separate tickets. Depend directly on each ticket whose file is needed.
 Use web.static for HTML and CSS structural checks, node.syntax for .js/.mjs/.cjs, and node.test
 for .test.js/.test.mjs/.test.cjs using node:test with source tickets as direct prerequisites.
-Use node.manifest for package.json and declare packages as an array of exact name@version strings
-like ["react@19.2.0"]. Only name, version, private, type and dependencies are allowed in the manifest.
-Use packages: [] on other entries. Prefer existing calculator checks for calculator-specific behavior.
+For framework projects plan web.install on root package.json first. Set packages to the required exact
+name@version strings from the catalog. Include react with react-dom. The manifest may contain only
+name, version, private, type, and dependencies. No scripts. Use node.manifest only for declaration-only
+checks without installation. Use web.build for each JSX, TSX, TS or Vue component and the final JS, MJS
+or TS entry. Each build ticket must depend directly on the package.json ticket and every imported local
+source and CSS ticket. Repeat its exact packages. Bundle for browsers, using node module resolution,
+automatic React JSX, strict TypeScript and plain CSS. Use packages: [] on other entries.
+Prefer existing calculator checks for calculator-specific behavior.
 Direct prerequisite files are read-only by default. Set edit_files to [] unless the same check
 requires changes to an existing direct prerequisite file. List only those extra paths (up to 3).
 Only calculator.integration may additionally edit server.js. Python checks may edit prerequisite .py

@@ -8,7 +8,11 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from task_manager.adapters.postgres.completion import COMPLETION
 from task_manager.adapters.postgres.projects import Conflict
 from task_manager.adapters.workspace.files import permitted
-from task_manager.application.architecture import Architecture, Proposal
+from task_manager.application.architecture import (
+    Architecture,
+    Proposal,
+    UnsupportedBuild,
+)
 from task_manager.application.context import encode
 from task_manager.application.contracts import Ticket
 from task_manager.application.planning import Edit
@@ -82,6 +86,28 @@ def validate_proposal(
         ):
             raise ValueError
         primary[t.ticket_id] = spec.path
+        if spec.check == "web.build":
+            if "package.json" not in dependencies:
+                raise UnsupportedBuild
+            manifest = next(
+                (
+                    work[key]
+                    for key in t.dependencies
+                    if key in work and work[key].path == "package.json"
+                ),
+                None,
+            )
+            if manifest:
+                if manifest.check != "web.install" or (
+                    spec.packages and set(spec.packages) != set(manifest.packages)
+                ):
+                    raise UnsupportedBuild
+                spec.packages = list(manifest.packages)
+            libraries = {pin.rsplit("@", 1)[0] for pin in spec.packages}
+            if (spec.path.endswith((".tsx", ".jsx")) and "react" not in libraries) or (
+                spec.path.endswith(".vue") and "vue" not in libraries
+            ):
+                raise UnsupportedBuild
         if spec.check == "calculator.integration":
             dependencies.add("server.js")
         # Access to prerequisite code is read-only unless explicitly included

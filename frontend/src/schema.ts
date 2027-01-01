@@ -838,7 +838,7 @@ export interface components {
              * Check
              * @enum {string}
              */
-            check: "calculator.ui" | "calculator.api" | "calculator.integration" | "python.syntax" | "python.unittest" | "node.syntax" | "node.test" | "node.manifest" | "web.static";
+            check: "calculator.ui" | "calculator.api" | "calculator.integration" | "python.syntax" | "python.unittest" | "node.syntax" | "node.test" | "node.manifest" | "web.static" | "web.install" | "web.build";
             /** Instructions */
             instructions: string;
         };

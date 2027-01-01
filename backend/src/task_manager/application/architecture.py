@@ -6,6 +6,23 @@ from pydantic import Field, model_validator
 
 from task_manager.application.contracts import Contract, Text, Ticket
 
+# Only these controller-locked versions may be installed by an approved check.
+WEB_PACKAGES = (
+    "react@19.3.1",
+    "react-dom@19.3.1",
+    "vue@3.5.49",
+    "typescript@5.9.3",
+    "dayjs@1.11.23",
+    "zod@4.6.7",
+)
+WEB_ENTRIES = (".tsx", ".jsx", ".ts", ".vue", ".js", ".mjs")
+WEB_CHECKS = ("web.install", "web.build")
+
+
+class UnsupportedBuild(ValueError):
+    """The proposed build requires an unapproved package or missing source."""
+
+
 ProjectFile = Annotated[
     Text,
     Field(
@@ -39,6 +56,8 @@ class TaskDesign(Contract):
         "node.test",
         "node.manifest",
         "web.static",
+        "web.install",
+        "web.build",
     ]
     instructions: Annotated[Text, Field(max_length=1024)]
 
@@ -64,7 +83,20 @@ class TaskDesign(Contract):
             raise ValueError("Invalid project path")
         if self.check == "web.static" and not self.path.endswith((".html", ".css")):
             raise ValueError("HTML or CSS required")
-        if self.check == "node.manifest":
+        if self.check in WEB_CHECKS:
+            if self.check == "web.install" and self.path != "package.json":
+                raise ValueError("Root package.json required")
+            if self.check == "web.build" and not self.path.endswith(WEB_ENTRIES):
+                raise ValueError("Unsupported web entry")
+            if len(set(self.packages)) != len(self.packages) or not set(
+                self.packages
+            ).issubset(WEB_PACKAGES):
+                raise ValueError("Unsupported dependencies")
+            if any(pkg.startswith("react-dom@") for pkg in self.packages) and not any(
+                pkg.startswith("react@") for pkg in self.packages
+            ):
+                raise ValueError("React DOM requires React")
+        elif self.check == "node.manifest":
             if self.path.split("/")[-1] != "package.json" or len(
                 {p.rsplit("@", 1)[0] for p in self.packages}
             ) != len(self.packages):

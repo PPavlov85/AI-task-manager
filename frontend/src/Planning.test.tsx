@@ -395,3 +395,33 @@ it("presents the proposed file layout and exact packages before approval", async
   expect(screen.getByText(/Missing folders are created/)).toBeVisible();
   expect(screen.getByText("Approve entire revision 1")).toBeDisabled();
 });
+
+it("explains temporary package installation before approving a web build", async () => {
+  open({
+    ...draft,
+    architecture: {
+      summary: "React app",
+      work: {
+        T1: {
+          path: "package.json",
+          operation: "create",
+          check: "web.install",
+          instructions: "Define packages",
+          packages: ["react@19.3.1"],
+        },
+        T2: {
+          path: "src/main.tsx",
+          operation: "create",
+          check: "web.build",
+          instructions: "Implement app",
+          read_files: ["package.json"],
+          packages: ["react@19.3.1"],
+        },
+      },
+    },
+  });
+  expect(await screen.findByText("Isolated Docker build")).toBeVisible();
+  expect(screen.getByText(/install scripts disabled/)).toBeVisible();
+  expect(screen.getAllByText("Dependency · react@19.3.1")).toHaveLength(2);
+  expect(screen.getByText("Approve entire revision 1")).toBeDisabled();
+});

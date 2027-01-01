@@ -312,3 +312,13 @@
 .designFiles small {
   grid-column: 2;
 }
+.architecture .buildNotice {
+  padding: 12px;
+  margin: 12px 0;
+  border: 1px solid #c9c4ee;
+  border-radius: 8px;
+  background: white;
+}
+.architecture .buildNotice p {
+  margin-bottom: 0;
+}
