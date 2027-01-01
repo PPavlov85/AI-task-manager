@@ -237,3 +237,35 @@ it("shows an earlier failed check separately when the correction produces no com
   );
   expect(screen.queryByText(/Merge displayed/)).toBeNull();
 });
+
+it.each([
+  ["developer_path", "outside the approved edits"],
+  ["developer_format", "incorrectly formatted"],
+  ["developer_filtered", "possible credentials"],
+  ["developer_commit", "partial changes"],
+  ["infrastructure", "No candidate was saved"],
+])("explains a post-response pause for %s", async (reason, explanation) => {
+  const { fetch } = setup();
+  await screen.findByText("Pause");
+  fetch.mockResolvedValueOnce(Response.json({})).mockResolvedValueOnce(
+    Response.json({
+      ...snapshot,
+      run: {
+        ...run,
+        state: "paused",
+        developer_replied: true,
+        reason,
+        head: null,
+        checks: [],
+        qa: null,
+        resumable: true,
+      },
+    }),
+  );
+  await userEvent.click(screen.getByText("Pause"));
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent(explanation);
+  expect(alert).toHaveTextContent("incur a charge");
+  expect(alert).not.toHaveTextContent("Check worker connectivity");
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
