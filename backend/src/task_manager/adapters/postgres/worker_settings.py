@@ -33,6 +33,10 @@ class UsageView(Limits):
     ticket: str | None
 
 
+class ResetUsage(Contract):
+    version: str
+
+
 class Change(Limits):
     resume: bool
 
@@ -75,7 +79,7 @@ async def read(c: AsyncConnection, project: int) -> UsageView | None:
     )
 
 
-async def change(db: AsyncEngine, project: int, body: Change) -> UsageView:
+async def change(db: AsyncEngine, project: int, body: Change | ResetUsage) -> UsageView:
     async with db.begin() as c:
         params = {"p": project}
         await c.execute(text("SELECT id FROM projects WHERE id=:p FOR UPDATE"), params)
@@ -91,6 +95,26 @@ async def change(db: AsyncEngine, project: int, body: Change) -> UsageView:
         old = await read(c, project)
         if not old or old.busy or old.version != body.version:
             raise Conflict
+        if isinstance(body, ResetUsage):
+            if run_id or not (old.requests or old.tools or old.seconds):
+                raise Conflict
+            await c.execute(
+                text("""UPDATE worker_limits SET requests=0,tools=0,elapsed=0
+                    WHERE project_id=:p"""),
+                params,
+            )
+            await c.execute(
+                text("""INSERT INTO recovery_log(project_id,revision,decision,reason)
+                    VALUES(:p,:rev,'reset_worker_usage',:prior)"""),
+                {
+                    **params,
+                    "rev": old.revision,
+                    "prior": f"{old.requests} requests, {old.tools} tools, {old.seconds} seconds",
+                },
+            )
+            reset = await read(c, project)
+            assert reset
+            return reset
         remaining = min(
             body.request_limit - old.requests,
             body.tool_limit - old.tools,
