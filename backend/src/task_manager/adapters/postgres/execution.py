@@ -68,14 +68,25 @@ async def move(
     return await load(c, r.id)
 
 
+MAX_CORRECTIONS = 3
+
+
 async def correct(c: AsyncConnection, r: Run) -> Run | None:
-    if r.corrections:
+    if r.corrections == MAX_CORRECTIONS:
+        return await move(c, r, "escalating")
+    if r.corrections > MAX_CORRECTIONS:
         return await move(c, r, "blocked", "correction_exhausted")
+    return await next_attempt(c, r)
+
+
+async def next_attempt(c: AsyncConnection, r: Run) -> Run | None:
     await c.execute(
-        text("UPDATE ticket_runs SET corrections=1 WHERE id=:id"), {"id": r.id}
+        text("UPDATE ticket_runs SET corrections=corrections+1 WHERE id=:id"),
+        {"id": r.id},
     )
     await c.execute(
-        text("INSERT INTO attempts(run_id,attempt) VALUES(:id,2)"), {"id": r.id}
+        text("INSERT INTO attempts(run_id,attempt) VALUES(:id,:attempt)"),
+        {"id": r.id, "attempt": r.corrections + 2},
     )
     return await move(c, r, "developing")
 
@@ -278,6 +289,7 @@ class Execution:
         async with locked(
             self.db,
             run,
+            "escalating",
             "developing",
             "verifying",
             "pr_pending",

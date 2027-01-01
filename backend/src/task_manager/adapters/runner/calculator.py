@@ -8,7 +8,7 @@ MESSAGES = {
     "start": "The service did not start on 127.0.0.1:3000.",
     "sum": "POST /api/sum must return HTTP 200 and JSON {sum: a + b} for numeric a and b.",
     "invalid": "POST /api/sum must return HTTP 400 for missing or non-numeric inputs.",
-    "page": "GET / must return HTTP 200 and serve the contents of index.html.",
+    "page": "GET / must return HTTP 200 and serve the contents of index.html. In server.js read index.html from __dirname with node:fs and send its exact bytes. Do not return hardcoded HTML.",
     "script": "Use an inline script with number1, number2, calculate and result elements.",
     "request": "Calculate must send one POST to /api/sum with JSON numeric fields a and b from the inputs.",
     "display": "Display the sum from the API response in the result element.",

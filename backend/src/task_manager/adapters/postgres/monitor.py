@@ -17,11 +17,19 @@ from task_manager.adapters.postgres.check_results import (
     previous_candidate,
 )
 from task_manager.adapters.postgres.events import REASONS, STATES, summary
-from task_manager.adapters.postgres.execution import Execution, load, locked, move
+from task_manager.adapters.postgres.execution import (
+    MAX_CORRECTIONS,
+    Execution,
+    correct,
+    load,
+    locked,
+    move,
+    next_attempt,
+)
 from task_manager.adapters.postgres.merge import merge
 from task_manager.adapters.postgres.projects import Conflict, remember, replay
 from task_manager.adapters.postgres.pulls import candidate
-from task_manager.application.context import digest, encode
+from task_manager.application.context import digest, encode, safe
 from task_manager.application.contracts import Contract
 
 
@@ -63,7 +71,16 @@ class PendingRequest(BaseModel):
     failure: str | None
 
 
+class Escalation(BaseModel):
+    owner_answer: str | None = None
+    role: str
+    decision: str
+    guidance: str
+
+
 class RunView(BaseModel):
+    escalation: Escalation | None = None
+    remaining_corrections: int = 0
     developer_replied: bool = False
     previous: PreviousCandidate | None = None
     pending_request: PendingRequest | None = None
@@ -101,12 +118,15 @@ class Monitor(BaseModel):
 
 
 class Decision(Contract):
-    action: Literal["pause", "cancel", "resolve", "merge", "hold", "reverify"]
+    feedback: str | None = Field(default=None, max_length=1024)
+    action: Literal[
+        "feedback", "pause", "cancel", "resolve", "merge", "hold", "reverify"
+    ]
     expected_version: int = Field(ge=0)
     head: str | None = Field(default=None, pattern="^[a-f0-9]{40}$")
 
 
-ACTIVE = ("developing", "verifying", "pr_pending", "awaiting_merge")
+ACTIVE = ("escalating", "developing", "verifying", "pr_pending", "awaiting_merge")
 
 
 async def held(c: AsyncConnection, project: int, run: int) -> bool:
@@ -162,7 +182,7 @@ async def snapshot(db: AsyncEngine, project: int) -> dict[str, Any]:
         row = (
             await c.execute(
                 text("""
-            SELECT r.id,r.revision,r.workflow_version,r.state,r.reason,r.resume_state,r.ticket_id,r.pr_number,
+            SELECT r.id,r.revision,r.workflow_version,r.state,r.reason,r.resume_state,r.ticket_id,r.pr_number,r.escalation,
                 r.corrections+1 attempt,r.approved_sha,r.released_at,r.checkout_path,r.check_floor,
                 a.id attempt_id,a.candidate_sha,a.diff_summary,t.issue_number,t.description,
                 EXISTS(SELECT FROM role_invocations i JOIN provider_usage u ON u.worker_invocation=i.id
@@ -309,6 +329,8 @@ async def snapshot(db: AsyncEngine, project: int) -> dict[str, Any]:
             "reason": row.reason if row.reason in REASONS else None,
             "role": row.role,
             "attempt": row.attempt,
+            "escalation": row.escalation,
+            "remaining_corrections": max(0, MAX_CORRECTIONS + 1 - row.attempt),
             "head": row.candidate_sha,
             "diff": row.diff_summary,
             "previous": await previous_candidate(c, row.id, row.attempt),
@@ -330,7 +352,12 @@ async def snapshot(db: AsyncEngine, project: int) -> dict[str, Any]:
 async def act(
     db: AsyncEngine, project: int, run_id: int, key: str, body: Decision
 ) -> dict[str, Any]:
-    fingerprint = digest(encode(["monitor", project, run_id, body.model_dump()]))
+    fields = body.model_dump()
+    if body.feedback is None:
+        fields.pop("feedback")
+    elif body.action != "feedback":
+        raise Conflict
+    fingerprint = digest(encode(["monitor", project, run_id, fields]))
     async with db.begin() as conn:
         previous = await replay(conn, key, fingerprint)
         if previous is not None:
@@ -346,7 +373,7 @@ async def act(
             return previous
         if r.version != body.expected_version or body.head != r.head:
             raise Conflict
-        if body.action in ("resolve", "reverify", "merge") and await held(
+        if body.action in ("feedback", "resolve", "reverify", "merge") and await held(
             c, project, r.id
         ):
             raise Conflict
@@ -359,6 +386,30 @@ async def act(
                 ),
                 vars(r),
             )
+        elif body.action == "feedback":
+            if (
+                r.state != "blocked"
+                or r.reason != "needs_decision"
+                or r.corrections != MAX_CORRECTIONS
+                or not body.feedback
+                or not body.feedback.strip()
+                or r.pr
+            ):
+                raise Conflict
+            try:
+                answer = safe(body.feedback.strip())
+            except ValueError as exc:
+                raise Conflict from exc
+            if not await c.scalar(
+                text("""UPDATE ticket_runs SET escalation=escalation || CAST(:answer AS jsonb)
+                WHERE id=:id AND escalation->>'decision'='ask_owner' RETURNING id"""),
+                {
+                    "id": r.id,
+                    "answer": encode({"decision": "repair", "owner_answer": answer}),
+                },
+            ):
+                raise Conflict
+            await next_attempt(c, r)
         elif body.action == "reverify":
             if r.state != "blocked" or r.reason != "drift" or not r.head:
                 raise Conflict
@@ -385,9 +436,20 @@ async def act(
             if not token or not token.isascii() or not token.isprintable():
                 raise PermissionError
         elif body.action == "resolve":
-            if r.state != "paused" or r.resume not in (*ACTIVE, "confirming"):
+            if (
+                r.state == "blocked"
+                and r.reason == "correction_exhausted"
+                and r.head
+                and not r.pr
+                and r.corrections < MAX_CORRECTIONS
+            ):
+                # Old runs stopped after one correction. Require an explicit
+                # owner action to use the remaining budget after upgrade.
+                await correct(c, r)
+            elif r.state == "paused" and r.resume in (*ACTIVE, "confirming"):
+                await move(c, r, r.resume)
+            else:
                 raise Conflict
-            await move(c, r, r.resume)
         elif r.state in ACTIVE:
             await move(
                 c, r, "paused", "cancelled" if body.action == "cancel" else "owner"

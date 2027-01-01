@@ -95,6 +95,16 @@ class World:
 
     async def generate(self, ctx: Context) -> tuple[Usage, Contract]:
         data = json.loads(ctx.payload)
+        if ctx.role == "architect":
+            from task_manager.worker.roles import Direction
+
+            assert len(data["attempts"]) == 4
+            self.calls["gamma", "T1", "architect"] += 1
+            return Usage(
+                ctx.role, "script-architect", 1, 1, Decimal(".01"), 1, 0, None
+            ), Direction(
+                decision="ask_owner", guidance="Which input types should be supported?"
+            )
         ticket = json.loads(data["ticket"])
         n = ticket["description"].split()[0]
         assert n in NAMES and all(
@@ -115,6 +125,10 @@ class World:
                 if attempt == 1
                 else "def add(a, b): return a + b"
             )
+            if n == "gamma" and attempt == 5:
+                assert "Support decimal inputs" in data["workspace"]["feedback"]
+            if n == "gamma" and attempt > 2:
+                source += f" # revision {attempt}"
             if ticket_id == "T2":
                 source = 'def add(a, b):\n    """Sum two numbers."""\n    return a + b'
             output = Edit(path=MODULE, replacement=f"# {n}\n{source}\n")
@@ -413,12 +427,13 @@ async def scenario(
     async with db.begin() as c:
         await c.execute(
             text("""
+        UPDATE projects SET models=models||'{"architect":"script-architect"}'::jsonb;
         UPDATE projects SET role_policy=jsonb_build_object(
             'developer',jsonb_build_array('read','patch'),'qa',jsonb_build_array('read','diff','check'),
             'checks',jsonb_build_array('fixture.add'),'files',jsonb_build_array('calculator.py'),
-            'remote_models',jsonb_build_array(models->>'developer',models->>'qa'));
+            'remote_models',jsonb_build_array(models->>'developer',models->>'qa',models->>'architect'));
         INSERT INTO worker_limits(project_id,request_limit,tool_limit,seconds_limit)
-            SELECT id,10,100,180 FROM projects
+            SELECT id,12,100,180 FROM projects
         """)
         )
     world.trace.append("publication-and-correction")
@@ -450,7 +465,24 @@ async def scenario(
         )
         world.trace.append("negative-gates")
         await execution(p, "gamma")
-        await p.get_by_text("Second rejection", exact=False).wait_for(timeout=30000)
+        await p.get_by_text(
+            "Which input types should be supported?", exact=False
+        ).wait_for(timeout=40000)
+        assert (
+            world.calls["gamma", "T1", "architect"] == 1
+            and world.calls["gamma", "T1", "developer"] == 4
+        )
+        await p.get_by_label("Instructions for the Developer").fill(
+            "Support decimal inputs"
+        )
+        await p.get_by_role("button", name="Send feedback to Developer").click()
+        await p.get_by_text("The directed repair did not pass", exact=False).wait_for(
+            timeout=20000
+        )
+        assert (
+            world.calls["gamma", "T1", "architect"] == 1
+            and world.calls["gamma", "T1", "developer"] == 5
+        )
         await execution(p, "delta")
         await p.get_by_text("Reason · budget").wait_for()
         assert (

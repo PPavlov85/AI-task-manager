@@ -39,7 +39,7 @@ async def previous_candidate(
             text("""SELECT id,attempt,candidate_sha,
             (SELECT verdict FROM reviews WHERE attempt_id=a.id AND candidate_sha=a.candidate_sha
             ORDER BY id DESC LIMIT 1) AS verdict
-        FROM attempts a WHERE run_id=:run AND attempt=:previous AND candidate_sha IS NOT NULL"""),
+        FROM attempts a WHERE run_id=:run AND attempt<=:previous AND candidate_sha IS NOT NULL ORDER BY attempt DESC LIMIT 1"""),
             {"run": run_id, "previous": attempt - 1},
         )
     ).one_or_none()

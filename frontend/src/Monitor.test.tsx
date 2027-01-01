@@ -133,7 +133,7 @@ it("approves only the displayed SHA once and blocks a changed head", async () =>
   expect(await screen.findByText(/Evidence expired/)).toBeVisible();
   expect(screen.queryByText(/Merge displayed/)).toBeNull();
 });
-it("shows a second rejection without offering another attempt", async () => {
+it("stops after the directed repair without offering another attempt", async () => {
   const { fetch } = setup();
   await screen.findByText("Pause");
   fetch.mockResolvedValueOnce(Response.json({})).mockResolvedValueOnce(
@@ -143,12 +143,14 @@ it("shows a second rejection without offering another attempt", async () => {
         ...run,
         state: "blocked",
         reason: "correction_exhausted",
+        attempt: 5,
+        remaining_corrections: 0,
         qa: "reject",
       },
     }),
   );
   await userEvent.click(screen.getByText("Pause"));
-  expect(await screen.findByText(/Second rejection/)).toBeVisible();
+  expect(await screen.findByText(/directed repair did not pass/)).toBeVisible();
   expect(screen.getByText("Record decision to keep on hold")).toBeEnabled();
   expect(screen.queryByText("Reverify restored commit")).toBeNull();
   expect(screen.queryByText("Resolve and resume")).toBeNull();
@@ -268,4 +270,33 @@ it.each([
   expect(alert).toHaveTextContent("incur a charge");
   expect(alert).not.toHaveTextContent("Check worker connectivity");
   expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it("offers the remaining correction budget only on explicit continuation of a legacy run", async () => {
+  const { fetch } = setup();
+  await screen.findByText("Pause");
+  fetch
+    .mockResolvedValueOnce(Response.json({}))
+    .mockResolvedValueOnce(
+      Response.json({
+        ...snapshot,
+        run: {
+          ...run,
+          state: "blocked",
+          reason: "correction_exhausted",
+          pr: null,
+          remaining_corrections: 2,
+        },
+      }),
+    );
+  await userEvent.click(screen.getByText("Pause"));
+  const button = await screen.findByText("Continue automatic corrections");
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(screen.getByRole("alert")).toHaveTextContent("2 corrections remain");
+  await userEvent.click(button);
+  expect(JSON.parse(String(fetch.mock.calls[3][1].body))).toEqual({
+    action: "resolve",
+    head,
+    expected_version: 5,
+  });
 });
