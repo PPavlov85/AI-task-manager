@@ -32,6 +32,7 @@ class Version(Contract):
 
 class Generation(Version):
     keep_tickets: bool = False
+    revise_requirements: bool = False
 
 
 class Message(Version):

@@ -487,6 +487,11 @@ export interface components {
              * @default false
              */
             keep_tickets: boolean;
+            /**
+             * Revise Requirements
+             * @default false
+             */
+            revise_requirements: boolean;
         };
         /** GitHubTarget */
         GitHubTarget: {

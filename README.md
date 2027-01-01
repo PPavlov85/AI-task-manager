@@ -632,7 +632,13 @@ The Architect receives the current tickets, completed IDs, recent conversation a
 screened excerpts of selected root files from a single GitHub commit. The input
 is bounded to 16 KiB. Older turns may be dropped to fit. A clarification appears
 in Manager chat. Answer it, then repeat the planning action. Questions and invalid
-proposals leave the existing plan intact.
+proposals leave the existing plan intact. The Architect chooses technical details.
+New drafts can infer a missing read prerequisite from a single earlier producer.
+Fixed redesigns preserve dependencies. When a proposal cannot run safely, the app
+posts a planning question in the Manager conversation without a second paid request.
+Reply there, then generate again. To change approved descriptions or acceptance
+criteria, discuss the requested behavior and select **Allow requirement changes**
+for that draft. Whole-plan approval is still required.
 
 Review the architecture, paths, operations and named checks in the draft.
 Each ticket has one primary file, which can be in a subdirectory. The Developer can read screened excerpts

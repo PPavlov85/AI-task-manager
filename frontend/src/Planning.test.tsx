@@ -425,3 +425,27 @@ it("explains temporary package installation before approving a web build", async
   expect(screen.getAllByText("Dependency · react@19.3.1")).toHaveLength(2);
   expect(screen.getByText("Approve entire revision 1")).toBeDisabled();
 });
+
+it("requires explicit consent to propose changes to approved requirements", async () => {
+  vi.stubGlobal(
+    "confirm",
+    vi.fn(() => true),
+  );
+  const { user, send } = open({
+    ...draft,
+    discussion: true,
+    status: "approved",
+    ready: true,
+    publication: "done",
+  });
+  const consent = await screen.findByLabelText(/Allow requirement changes/);
+  expect(consent).not.toBeChecked();
+  await user.click(consent);
+  await user.click(screen.getByText("Generate plan from conversation"));
+  expect(send).toHaveBeenCalledWith(
+    "/api/v1/projects/1/plans/generate",
+    expect.objectContaining({
+      body: JSON.stringify({ revise_requirements: true, expected_version: 2 }),
+    }),
+  );
+});
