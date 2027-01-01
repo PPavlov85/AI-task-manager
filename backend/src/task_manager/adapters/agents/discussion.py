@@ -2,7 +2,7 @@
 
 import json
 import os
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from time import monotonic
 from typing import Any
 
@@ -109,6 +109,27 @@ def design_format(ids: list[str]) -> dict[str, Any]:
     }
 
 
+def check_key_budget(info: object, cap: Decimal) -> None:
+    """Require a funded, non-resetting key within the authorized USD threshold."""
+    if not isinstance(info, dict):
+        raise DiscussionDenied("key_check")
+    if info.get("limit") is None:
+        raise DiscussionDenied("provider_uncapped")
+    if info.get("limit_reset") is not None:
+        raise DiscussionDenied("provider_reset")
+    try:
+        limit = Decimal(str(info["limit"]))
+        remaining = Decimal(str(info.get("limit_remaining")))
+    except InvalidOperation as exc:
+        raise DiscussionDenied("key_check") from exc
+    if not all(v.is_finite() for v in (limit, remaining, cap)) or remaining > limit:
+        raise DiscussionDenied("key_check")
+    if remaining <= 0:
+        raise DiscussionDenied("provider_exhausted")
+    if limit > cap:
+        raise DiscussionDenied("provider_over_cap")
+
+
 class Manager:
     def __init__(self, project: int, key: SecretStr, model: str, cap: Decimal):
         self.project = project
@@ -167,16 +188,7 @@ class Manager:
                 raise
             except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
                 raise DiscussionDenied("key_check") from exc
-            if (
-                info.get("limit_remaining") is None
-                or info.get("limit") is None
-                or info.get("limit_reset") is not None
-                or not 0
-                < Decimal(str(info["limit_remaining"]))
-                <= Decimal(str(info["limit"]))
-                <= self.cap
-            ):
-                raise DiscussionDenied("provider_budget")
+            check_key_budget(info, self.cap)
             if generate:
                 models = (
                     (await client.get("models/user")).raise_for_status().json()["data"]

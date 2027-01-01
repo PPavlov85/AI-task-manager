@@ -66,3 +66,9 @@ Record the exact GitHub links, SHAs, event sequence and provider usage delta. Co
 Pause active work in Execution, send SIGTERM to the worker and wait for exit, then stop the API. Run `make db-down` to retain data. After interruption, follow [owner recovery](../README.md#interruption-and-owner-recovery-p1-24). Preserve edits, receipts and pending effects. Never resubmit uncertain writes. For upgrades, back up PostgreSQL and checkouts first, verify a restore in isolation, install the new locked dependencies, rebuild the UI, migrate and verify `cd backend && uv run --locked alembic current` before restarting. Roll back with the matching backup and controller revision.
 
 Archive only verified completed runs using the recovery CLI. Retain active and blocked work. Revoke dedicated credentials and clear shell variables. Keep the private trial resources available for review. Obtain separate approval before deleting any repository, Project, volume or backup.
+
+## Project budget for a connected local trial
+
+Use the authorized project's saved spending threshold for both entry points. After checking repository and board identity, read `projects.spending_cents` for each Manager or Architect request and pass `Decimal(spending_cents) / 100` to `Manager`. At worker startup, pass the same project threshold and the authenticated OpenRouter key metadata to `check_key_budget` in `adapters.agents.discussion`. The worker also checks recorded project spending before dispatch. Restart the idle worker to repeat the key check after changing the key or its limit.
+
+A dedicated key must have a positive remaining allowance, no automatic reset and a total limit at or below the saved threshold. The project threshold and the provider key limit are independent. Resetting worker counters does not change either one. Keep the standalone CLI proof's explicit budget separate from this project configuration.
