@@ -39,6 +39,7 @@ def test_architect_route(monkeypatch: pytest.MonkeyPatch) -> None:
                 200, json={"data": {"limit": 0.1, "limit_remaining": 0.07}}
             )
         body = json.loads(request.content)
+        assert discussion.PROJECT_FILES in body["messages"][0]["content"]
         calls.append(body["model"])
         return httpx.Response(
             200,
@@ -76,6 +77,12 @@ def test_architect_route(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize(
     "path,check",
     [
+        ("src/../../bad.js", "node.syntax"),
+        ("src/.github/evil.js", "node.syntax"),
+        ("node_modules/example/a.js", "node.syntax"),
+        ("src/secret/key.js", "node.syntax"),
+        ("src/main.js", "node.test"),
+        ("package.json", "web.static"),
         ("../server.js", "node.syntax"),
         (".env", "node.syntax"),
         ("password.js", "node.syntax"),
@@ -317,3 +324,96 @@ def test_project_key_budget() -> None:
     for override, reason in cases:
         with pytest.raises(DiscussionDenied, match=reason):
             discussion.check_key_budget({**info, **override}, Decimal(2))
+
+
+def test_nested_plan_permissions() -> None:
+    work: dict[str, dict[str, Any]] = {
+        "T1": {
+            "path": "package.json",
+            "check": "node.manifest",
+            "packages": ["react@19.2.0"],
+        },
+        "T2": {"path": "src/sum.mjs", "check": "node.syntax"},
+        "T3": {"path": "tests/sum.test.mjs", "check": "node.test"},
+        "T4": {"path": "public/style.css", "check": "web.static"},
+    }
+    proposal: dict[str, Any] = {
+        "architecture": {
+            "summary": "Layout",
+            "work": {
+                k: {**spec, "instructions": "build", "operation": "create"}
+                for k, spec in work.items()
+            },
+        },
+        "tickets": [
+            {
+                "ticket_id": k,
+                "description": "build",
+                "acceptance_criteria": ["passes"],
+                "dependencies": ["T2"] if k == "T3" else [],
+            }
+            for k in work
+        ],
+    }
+    view: dict[str, Any] = {
+        "files": ["index.html", "server.js"],
+        "completed": [],
+        "tickets": [],
+        "version": 1,
+    }
+    design, _ = validate_proposal(proposal, view)
+    assert design.work["T3"].references == {"src/sum.mjs"}
+    assert design.work["T3"].writable == {"tests/sum.test.mjs"}
+    changes = proposal["architecture"]["work"]
+    for bad in [
+        {"operation": "edit"},
+        {"path": "src/sum.mjs/nested.css"},
+        {"path": "public/.env"},
+    ]:
+        with pytest.raises(ValueError):
+            validate_proposal(
+                {
+                    **proposal,
+                    "architecture": {
+                        "summary": "Layout",
+                        "work": {**changes, "T4": {**changes["T4"], **bad}},
+                    },
+                },
+                view,
+            )
+    for packages in [["react@latest"], ["foo@1.2.3", "foo@2.0.0"], ["file:../folder"]]:
+        changes["T1"]["packages"] = packages
+        with pytest.raises(ValueError):
+            validate_proposal(proposal, view)
+
+
+@pytest.mark.docker
+def test_web_checks() -> None:
+    def run(profile: str, files: dict[str, bytes]) -> int:
+        return execute("b" * 40, files, PROFILES[profile], 10).exit_code
+
+    assert run("web.static", {"public/help.html": b"<main>Help</main>"}) == 0
+    assert run("web.static", {"public/a.css": b"body {color: red}"}) == 0
+    assert run("web.static", {"public/a.css": b"body {color: red"}) != 0
+    tests = {
+        "src/sum.mjs": b"export const add=(a,b)=>a+b",
+        "tests/sum.test.mjs": b"import test from 'node:test'; import assert from 'node:assert';import {add} from '../src/sum.mjs';test('sum',()=>assert.equal(add(2,3),5))",
+    }
+    assert run("node.test", tests) == 0
+    assert (
+        run("node.test", {**tests, "src/sum.mjs": b"export const add=(a,b)=>a-b"}) != 0
+    )
+    assert run("node.test", {"tests/empty.test.js": b"// no tests"}) != 0
+    manifest = {
+        "package.json": b'{"dependencies":{"react":"19.2.0"}}',
+        "approved.json": b'{"react":"19.2.0"}',
+    }
+    assert run("node.manifest", manifest) == 0
+    assert run("node.manifest", {**manifest, "approved.json": b"{}"}) != 0
+    assert (
+        run(
+            "node.manifest",
+            {**manifest, "package.json": b'{"scripts":{"install":"x"}}'},
+        )
+        != 0
+    )

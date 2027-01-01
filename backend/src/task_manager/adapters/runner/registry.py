@@ -1,5 +1,6 @@
 """Only controller-owned profiles select commands and images."""
 
+import json
 import re
 import subprocess
 import time
@@ -7,6 +8,7 @@ from hashlib import sha256
 from pathlib import Path
 from types import MappingProxyType
 
+from task_manager.adapters.runner import web
 from task_manager.adapters.runner.calculator import API, NODE, failure_codes
 from task_manager.adapters.runner.docker import FIXTURE, IMAGE, Profile, execute
 from task_manager.adapters.workspace.files import LIMIT, document, git, permitted
@@ -42,14 +44,10 @@ assert page.fields >= 2 and page.button and page.result
 PROFILES = MappingProxyType(
     {
         "fixture.add": FIXTURE,
-        "node.syntax": Profile(
-            NODE,
-            (
-                "node",
-                "-e",
-                "const fs=require('node:fs');const file=fs.readdirSync('.').find(f=>f.endsWith('.js'));require('node:child_process').execFileSync(process.execPath,['--check',file]);",
-            ),
-        ),
+        "node.syntax": Profile(NODE, ("node", "-e", web.NODE_SYNTAX)),
+        "node.test": Profile(NODE, ("node", "-e", web.NODE_TEST)),
+        "node.manifest": Profile(IMAGE, ("python", "-IB", "-c", web.MANIFEST)),
+        "web.static": Profile(IMAGE, ("python", "-IB", "-c", web.STATIC)),
         "calculator.api": Profile(NODE, ("node", "-e", API, "api")),
         "calculator.integration": Profile(NODE, ("node", "-e", API, "integration")),
         "calculator.ui": Profile(IMAGE, ("python", "-IB", "-c", CALCULATOR_UI)),
@@ -99,8 +97,26 @@ def snapshot(
             expected.add("index.html")
         if names != expected:
             raise ValueError("calculator service scope mismatch")
+    elif check_id == "node.test":
+        if (
+            not 0 < len(names) <= 65
+            or not any(
+                n.endswith((".test.js", ".test.mjs", ".test.cjs")) for n in names
+            )
+            or not all(
+                n.endswith((".js", ".cjs", ".mjs")) or Path(n).name == "package.json"
+                for n in names
+            )
+        ):
+            raise ValueError("Expected Node tests and approved dependencies")
+    elif check_id == "web.static":
+        if len(names) != 1 or not next(iter(names)).endswith((".html", ".css")):
+            raise ValueError("Expected a web asset")
+    elif check_id == "node.manifest":
+        if len(names) != 1 or Path(next(iter(names))).name != "package.json":
+            raise ValueError("Expected a package manifest")
     elif check_id == "node.syntax":
-        if len(names) != 1 or not next(iter(names)).endswith(".js"):
+        if len(names) != 1 or not next(iter(names)).endswith((".js", ".cjs", ".mjs")):
             raise ValueError("one JavaScript file required")
     elif check_id == "calculator.ui":
         if names != {"index.html"}:
@@ -139,6 +155,7 @@ def check(
     check_id: str,
     timeout: float,
     token: str | None = None,
+    packages: tuple[str, ...] = (),
 ) -> Evidence:
     profile = PROFILES.get(check_id)
     if profile is None:
@@ -154,6 +171,10 @@ def check(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError
+        if check_id == "node.manifest":
+            sources["approved.json"] = json.dumps(
+                dict(p.rsplit("@", 1) for p in packages)
+            ).encode()
         result = execute(sha, sources, profile, remaining, token)
     except (TimeoutError, subprocess.TimeoutExpired):
         return Evidence(

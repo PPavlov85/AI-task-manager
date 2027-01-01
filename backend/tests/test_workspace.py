@@ -120,3 +120,14 @@ def test_create_first_file(tmp_path: Path) -> None:
         files.create(tmp_path, "index.html", "overwrite")
     with pytest.raises(PermissionError):
         files.create(tmp_path, "../escape", "bad")
+
+
+def test_create_nested_files_without_following_symlinks(tmp_path: Path) -> None:
+    files.create(tmp_path, "src/components/button.js", "export default 1")
+    assert files.read(tmp_path, "src/components/button.js").text == "export default 1"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (tmp_path / "src" / "linked").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(OSError):
+        files.create(tmp_path, "src/linked/inner/write.js", "bad")
+    assert not list(outside.iterdir())

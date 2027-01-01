@@ -827,6 +827,8 @@ export interface components {
             edit_files?: string[];
             /** Read Files */
             read_files?: string[];
+            /** Packages */
+            packages?: string[];
             /**
              * Operation
              * @enum {string}
@@ -836,7 +838,7 @@ export interface components {
              * Check
              * @enum {string}
              */
-            check: "calculator.ui" | "calculator.api" | "calculator.integration" | "python.syntax" | "python.unittest" | "node.syntax";
+            check: "calculator.ui" | "calculator.api" | "calculator.integration" | "python.syntax" | "python.unittest" | "node.syntax" | "node.test" | "node.manifest" | "web.static";
             /** Instructions */
             instructions: string;
         };

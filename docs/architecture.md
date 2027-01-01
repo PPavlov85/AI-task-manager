@@ -143,3 +143,11 @@ Use `uv` and npm. Commit `pyproject.toml`, `uv.lock`, `package.json`, `package-l
 - [PostgreSQL row locking](https://www.postgresql.org/docs/current/sql-select.html) and [partial unique indexes](https://www.postgresql.org/docs/current/indexes-partial.html)
 - [GitHub Projects API](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/using-the-api-to-manage-projects), [merge API](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request) and [branch protection](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)
 - [Docker rootless mode](https://docs.docker.com/engine/security/rootless/), [mounts](https://docs.docker.com/engine/storage/bind-mounts/), [resource limits](https://docs.docker.com/engine/containers/resource_constraints/) and [network isolation](https://docs.docker.com/engine/network/drivers/none/)
+
+### Approved project files
+
+The Manager discusses requirements and the Architect proposes one primary file per ticket. New paths can include directories such as `src/services` or `tests`. The current file list identifies authorized existing files. New paths require a create operation in the reviewed plan. Only whole-plan approval extends the worker's permissions. Creating a missing parent directory grants no access to sibling files. A direct prerequisite provides read-only context unless an additional edit is explicitly reviewed and covered by the check.
+
+Use `node.syntax` for JavaScript, `node.test` for a Node test file with its source tickets as direct prerequisites, and `web.static` for HTML and CSS structural smoke checks. Keep the calculator behavior checks for calculator tickets. For example, create `src/sum.mjs` first and have `tests/sum.test.mjs` depend on that ticket. The Node runner requires a passing test case.
+
+For `node.manifest`, propose a package.json with an exact list of dependencies such as `["react@19.2.0"]` in the design's `packages` field. The sandbox compares the candidate dependencies to that approved list and rejects scripts. It does not install dependencies, render web pages or run framework builds. Projects requiring those checks need a prebuilt dependency environment and a corresponding trusted check before execution.
