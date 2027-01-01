@@ -622,7 +622,11 @@ In **Settings**, use **Test models** to verify the Manager and Architect choices
 The connected conversation uses the saved Manager model. **Generate plan from conversation**
 uses the saved Architect model and the Manager conversation as the brief. For a published
 plan, **Design remaining tickets** keeps ticket IDs, text, acceptance criteria and
-dependencies fixed. Both actions can incur one provider charge each. The app checks
+dependencies fixed. If the sole remaining ticket edits `index.html`, its integration
+check failed and the correction made no changes, the app can draft a repair locally.
+This requires a merged direct dependency for `server.js` and both files in the
+project policy. Review **Also edit server.js** before approving. This local draft
+uses no provider request. Other designs can incur one provider charge. The app checks
 provider credit and the Architect's JSON support first.
 
 The Architect receives the current tickets, completed IDs, recent conversation and

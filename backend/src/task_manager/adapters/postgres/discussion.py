@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 from pydantic import ValidationError
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from task_manager.adapters.postgres.architecture import (
     completed,
@@ -22,10 +22,15 @@ from task_manager.adapters.postgres.architecture import (
 from task_manager.adapters.postgres.check_results import previous_candidate
 from task_manager.adapters.postgres.planning import draft, workspace
 from task_manager.adapters.postgres.projects import Conflict, remember, replay
-from task_manager.application.architecture import Clarification, TaskDesign
+from task_manager.application.architecture import (
+    Architecture,
+    Clarification,
+    TaskDesign,
+)
 from task_manager.application.context import MAX_BYTES, Usage, digest, encode, safe
 from task_manager.application.planning import (
     DiscussionDenied,
+    Edit,
     Generation,
     Message,
     Version,
@@ -44,6 +49,86 @@ def parse_architect(answer: str) -> dict[str, Any]:
         raise TypeError
     safe(encode(data))
     return data
+
+
+async def save_draft(
+    c: AsyncConnection,
+    project: int,
+    view: dict[str, Any],
+    architecture: Architecture,
+    plan: Edit,
+) -> int:
+    await guard_draft(c, project, redesign=bool(view.get("keep_tickets")), retire=True)
+    revision = int(view["revision"] or 0) + 1
+    await draft(c, project, revision, plan.tickets)
+    await c.execute(
+        text("""UPDATE plan_revisions SET architecture=CAST(:design AS jsonb)
+        WHERE project_id=:p AND revision=:rev"""),
+        {
+            "p": project,
+            "rev": revision,
+            "design": architecture.model_dump_json(exclude_defaults=True),
+        },
+    )
+    return revision
+
+
+def integration_repair(
+    view: dict[str, Any], checks: list[dict[str, Any]]
+) -> tuple[Architecture, Edit] | None:
+    """Only one additional path is covered by the built-in integration check."""
+    ticket_id = view["failed_ticket"]
+    remaining = [t for t in view["tickets"] if t["ticket_id"] not in view["completed"]]
+    if (
+        not view.get("keep_tickets")
+        or not view["architecture"]
+        or [t["ticket_id"] for t in remaining] != [ticket_id]
+    ):
+        return None
+    old = TaskDesign.model_validate(view["architecture"]["work"][ticket_id])
+    ticket = remaining[0]
+    if (
+        old.check != "calculator.integration"
+        or old.operation != "edit"
+        or old.edit_files
+        or not {"index.html", "server.js"} <= set(view["files"] or [])
+        or not any(
+            view["completed_files"].get(dep) == "server.js"
+            for dep in ticket["dependencies"]
+        )
+        or not any(x["name"] == old.check and x["outcome"] == "failed" for x in checks)
+    ):
+        return None
+    spec = old.model_dump()
+    spec.update(
+        edit_files=["server.js"],
+        read_files=[],
+        instructions=(
+            "Preserve the calculator UI and input validation. Serve index.html at GET / from server.js. "
+            "On Calculate, POST numeric JSON fields a and b to /api/sum and display the returned sum. "
+            "Keep HTTP 400 for invalid input and show request errors in the UI."
+        ),
+    )
+    return validate_proposal(
+        {
+            "tickets": [
+                {
+                    k: ticket[k]
+                    for k in (
+                        "ticket_id",
+                        "description",
+                        "acceptance_criteria",
+                        "dependencies",
+                    )
+                }
+            ],
+            "architecture": {
+                "summary": "Local recovery draft. Review edits to the calculator page and its server together under the existing integration check.",
+                "work": {ticket_id: spec},
+            },
+        },
+        view,
+    )
 
 
 async def discuss(
@@ -129,6 +214,19 @@ async def discuss(
                     conversation["previous_checks"] = previous["checks"]
                     conversation["failed_ticket"] = ticket_id
                     view["failed_ticket"] = ticket_id
+                    repair = integration_repair(view, previous["checks"])
+                    if repair:
+                        # Keep validation, retirement, draft creation and replay atomic.
+                        revision = await save_draft(c, project, view, *repair)
+                        version = await c.scalar(
+                            text(
+                                "UPDATE projects SET version=version+1 WHERE id=:p RETURNING version"
+                            ),
+                            params,
+                        )
+                        return await remember(
+                            c, key, fp, {"version": version, "revision": revision}
+                        )
                     if view["architecture"]:
                         conversation["previous_design"] = view["architecture"][
                             "work"
@@ -322,20 +420,7 @@ async def save_reply(
             )
             result = {"version": version}
             if version and plan and architecture:
-                await guard_draft(
-                    c, params["p"], redesign=bool(view.get("keep_tickets")), retire=True
-                )
-                revision = (view["revision"] or 0) + 1
-                await draft(c, params["p"], revision, plan.tickets)
-                await c.execute(
-                    text("""UPDATE plan_revisions SET architecture=CAST(:design AS jsonb)
-                    WHERE project_id=:p AND revision=:rev"""),
-                    {
-                        "p": params["p"],
-                        "rev": revision,
-                        "design": architecture.model_dump_json(exclude_defaults=True),
-                    },
-                )
+                revision = await save_draft(c, params["p"], view, architecture, plan)
                 result["revision"] = revision
             elif version and (isinstance(body, Message) or question):
                 await c.execute(
