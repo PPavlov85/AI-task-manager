@@ -3,11 +3,13 @@
 import os
 from dataclasses import replace
 from decimal import Decimal
-from typing import Literal
+from time import monotonic
+from typing import Any, Literal
 
 import httpx2 as http
 from openai import AsyncOpenAI
-from pydantic import Field
+from pydantic import Field, create_model
+from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.models.openrouter import OpenRouterModel, OpenRouterModelSettings
 from pydantic_ai.providers.openrouter import OpenRouterProvider
 
@@ -26,6 +28,20 @@ class Edit(Replacement):
     additional: list[Replacement] = Field(default_factory=list, max_length=3)
 
 
+class InvalidEdit(Contract):
+    """A priced Developer reply that did not satisfy the response schema."""
+
+
+def edit_schema(paths: tuple[str, ...]) -> type[Contract]:
+    if not paths:
+        return Edit
+    fields: dict[str, Any] = {
+        f"file_{i}": (str, Field(description=f"Full contents of {name}"))
+        for i, name in enumerate(paths, 1)
+    }
+    return create_model("FileReplacements", __base__=Contract, **fields)
+
+
 class Assessment(Contract):
     candidate: str
     verdict: Literal["accept", "reject"]
@@ -38,6 +54,9 @@ async def generate(
     # The SDK may omit a reported zero from provider_details.
     cost: Decimal | None = None
 
+    reported: dict[str, Any] = {}
+    start = monotonic()
+
     async def capture(response: http.Response) -> None:
         nonlocal cost
         if response.request.method == "POST" and response.is_success:
@@ -48,6 +67,7 @@ async def generate(
                 value = Decimal(str(amount))
                 if value.is_finite() and value >= 0:
                     cost = value
+                    reported.update(usage)
 
     async with http.AsyncClient(
         transport=transport,
@@ -75,7 +95,34 @@ async def generate(
                 },
             ),
         )
-        usage, output = await RoleGateway(
-            {context.model: model}, {"developer": Edit, "qa": Assessment}
-        ).generate(context)
+        paths = context.edit_paths if context.role == "developer" else ()
+        try:
+            usage, output = await RoleGateway(
+                {context.model: model},
+                {"developer": edit_schema(paths), "qa": Assessment},
+            ).generate(context)
+        except UnexpectedModelBehavior:
+            if cost is None or context.role != "developer":
+                raise
+            # A schema error does not erase the provider's confirmed charge.
+            return Usage(
+                context.role,
+                context.model,
+                reported.get("prompt_tokens"),
+                reported.get("completion_tokens"),
+                cost,
+                int((monotonic() - start) * 1000),
+                0,
+                None,
+            ), InvalidEdit()
+        if paths:
+            values = output.model_dump()
+            output = Edit(
+                path=paths[0],
+                replacement=values["file_1"],
+                additional=[
+                    Replacement(path=name, replacement=values[f"file_{i}"])
+                    for i, name in enumerate(paths[1:], 2)
+                ],
+            )
         return replace(usage, cost_usd=cost), output

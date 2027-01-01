@@ -64,6 +64,7 @@ class PendingRequest(BaseModel):
 
 
 class RunView(BaseModel):
+    developer_replied: bool = False
     previous: PreviousCandidate | None = None
     pending_request: PendingRequest | None = None
     history: list[Recovery]
@@ -164,6 +165,10 @@ async def snapshot(db: AsyncEngine, project: int) -> dict[str, Any]:
             SELECT r.id,r.revision,r.workflow_version,r.state,r.reason,r.resume_state,r.ticket_id,r.pr_number,
                 r.corrections+1 attempt,r.approved_sha,r.released_at,r.checkout_path,r.check_floor,
                 a.id attempt_id,a.candidate_sha,a.diff_summary,t.issue_number,t.description,
+                EXISTS(SELECT FROM role_invocations i JOIN provider_usage u ON u.worker_invocation=i.id
+                    WHERE i.run_id=r.id AND i.attempt=a.attempt AND i.role='developer'
+                    AND i.workflow_version=r.workflow_version-1 AND u.cost_usd IS NOT NULL
+                    AND r.resume_state='developing' AND a.candidate_sha IS NULL) developer_replied,
                 (SELECT role FROM role_invocations WHERE run_id=r.id AND workflow_version=r.workflow_version
                     ORDER BY id DESC LIMIT 1) AS role,
                 (SELECT verdict FROM reviews WHERE attempt_id=a.id AND candidate_sha=a.candidate_sha ORDER BY id DESC LIMIT 1) AS verdict,
@@ -289,6 +294,7 @@ async def snapshot(db: AsyncEngine, project: int) -> dict[str, Any]:
             .first()
         )
         result["run"] = {
+            "developer_replied": row.developer_replied,
             "pending_request": dict(pending) if pending else None,
             "history": [dict(entry) for entry in history],
             "recovery_hold": await held(c, project, row.id),

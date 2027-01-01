@@ -213,11 +213,16 @@ def test_key_in_prompt() -> None:
 
 
 @pytest.mark.parametrize("price", [0, 0.012, None])
-def test_worker_inference(monkeypatch: pytest.MonkeyPatch, price: float | None) -> None:
+@pytest.mark.parametrize("case", ["single", "pair", "missing"])
+def test_worker_inference(
+    monkeypatch: pytest.MonkeyPatch, price: float | None, case: str
+) -> None:
     import asyncio
 
+    from pydantic_ai.exceptions import UnexpectedModelBehavior
+
     from task_manager.application.context import Context
-    from task_manager.worker.roles import Edit, generate
+    from task_manager.worker.roles import Edit, InvalidEdit, Replacement, generate
 
     monkeypatch.setenv("OPENROUTER_API_KEY", KEY.get_secret_value())
     calls = []
@@ -230,6 +235,14 @@ def test_worker_inference(monkeypatch: pytest.MonkeyPatch, price: float | None) 
         assert data["provider"]["allow_fallbacks"] is False
         assert data["provider"]["require_parameters"] is True
         assert len(data["tools"]) == 1
+        args = {"path": "a.py", "replacement": "a=1"}
+        if case != "single":
+            schema = data["tools"][0]["function"]["parameters"]
+            assert set(schema["required"]) == {"file_1", "file_2"}
+            assert set(schema["properties"]) == {"file_1", "file_2"}
+            args = {"file_1": "page"}
+            if case == "pair":
+                args["file_2"] = "server"
         return http.Response(
             200,
             json={
@@ -257,9 +270,7 @@ def test_worker_inference(monkeypatch: pytest.MonkeyPatch, price: float | None) 
                                     "type": "function",
                                     "function": {
                                         "name": data["tools"][0]["function"]["name"],
-                                        "arguments": json.dumps(
-                                            {"path": "a.py", "replacement": "a=1"}
-                                        ),
+                                        "arguments": json.dumps(args),
                                     },
                                 }
                             ],
@@ -269,13 +280,27 @@ def test_worker_inference(monkeypatch: pytest.MonkeyPatch, price: float | None) 
             },
         )
 
+    paths = () if case == "single" else ("index.html", "server.js")
     with models.override_allow_model_requests(True):
-        usage, answer = asyncio.run(
-            generate(
-                Context("developer", IDS["developer"], "edit", "{}", (), "p", "v"),
-                transport=http.MockTransport(respond),
-            )
+        call = generate(
+            Context("developer", IDS["developer"], "edit", "{}", (), "p", "v", paths),
+            transport=http.MockTransport(respond),
         )
+        if case == "missing" and price is None:
+            with pytest.raises(UnexpectedModelBehavior):
+                asyncio.run(call)
+            assert len(calls) == 1
+            return
+        usage, answer = asyncio.run(call)
     assert calls == ["/api/v1/chat/completions"]
-    assert answer == Edit(path="a.py", replacement="a=1")
+    if case == "missing":
+        assert isinstance(answer, InvalidEdit)
+    elif case == "pair":
+        assert answer == Edit(
+            path="index.html",
+            replacement="page",
+            additional=[Replacement(path="server.js", replacement="server")],
+        )
+    else:
+        assert answer == Edit(path="a.py", replacement="a=1")
     assert usage.cost_usd == (None if price is None else Decimal(str(price)))

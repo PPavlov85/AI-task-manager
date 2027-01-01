@@ -111,6 +111,7 @@ class Context:
     tools: tuple[str, ...]
     prompt_version: str
     policy_version: str
+    edit_paths: tuple[str, ...] = ()
 
     def authorize(self, tool: str) -> None:
         if tool not in TOOLS[self.role] or tool not in self.tools:

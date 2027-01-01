@@ -660,6 +660,11 @@ export interface components {
         };
         /** RunView */
         RunView: {
+            /**
+             * Developer Replied
+             * @default false
+             */
+            developer_replied: boolean;
             previous?: components["schemas"]["PreviousCandidate"] | null;
             pending_request?: components["schemas"]["PendingRequest"] | null;
             /** History */

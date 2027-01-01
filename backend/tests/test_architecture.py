@@ -274,3 +274,27 @@ def test_validate_all_replacements_before_writing() -> None:
                 docs,
             )
     assert not changes(Edit(path="index.html", replacement=UI.decode()), docs)
+
+
+@pytest.mark.parametrize(
+    "reply,reason",
+    [
+        (" ", "developer_format"),
+        ("```html\n<p>page</p>\n```", "developer_format"),
+        ("é" * 17000, "developer_size"),
+        ("password = 'sentinel'", "developer_filtered"),
+    ],
+)
+def test_rejected_replacement_is_safe(reply: str, reason: str) -> None:
+    from task_manager.adapters.workspace.files import document
+    from task_manager.worker.candidate import InvalidReplacement, changes
+    from task_manager.worker.roles import Edit, Replacement
+
+    edit = Edit(
+        path="index.html",
+        replacement="updated",
+        additional=[Replacement(path="server.js", replacement=reply)],
+    )
+    with pytest.raises(InvalidReplacement) as exc:
+        changes(edit, {"index.html": document(UI), "server.js": document(SERVER)})
+    assert str(exc.value) == reason

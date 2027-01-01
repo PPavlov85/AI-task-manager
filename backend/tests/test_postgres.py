@@ -2803,7 +2803,10 @@ async def architect_handoff(url: URL, root: Path, patch: pytest.MonkeyPatch) -> 
             result: Contract
             if ctx.role == "developer":
                 assert body["workspace"]["files"] == {"server.js": ""}
-                result = Replacement(path="server.js", replacement=SERVER.decode())
+                result = Replacement(
+                    path="server.js",
+                    replacement=SERVER.decode(),
+                )
             else:
                 result = Assessment(
                     candidate=body["workspace"]["candidate"],
@@ -2926,11 +2929,15 @@ async def dependency_correction(
             else:
                 assert body["read_only"] == {}
                 assert body["files"]["server.js"] == broken_server
+                assert ctx.edit_paths == ("index.html", "server.js")
                 output = Edit(
                     path="index.html",
                     replacement=UI.decode(),
                     additional=[
-                        Replacement(path="server.js", replacement=SERVER.decode())
+                        Replacement(
+                            path="wrong.js" if len(calls) == 3 else "server.js",
+                            replacement=SERVER.decode(),
+                        )
                     ],
                 )
             return Usage(ctx.role, ctx.model, 1, 1, Decimal(".001"), 1, 0, None), output
@@ -3058,10 +3065,16 @@ async def dependency_correction(
             await c.execute(text("UPDATE worker_limits SET started=clock_timestamp()"))
         run = require(await store.claim(1, base), "developing")
         assert run.ticket == "T2" and run.revision == 2
+        await candidate.candidate(db, run, root, "fixture", SecretStr("fake"), 10)
+        run = require(await store.get(run.id), "paused")
+        paused = (await snapshot(db, 1))["run"]
+        assert paused["developer_replied"] and paused["reason"] == "developer_path"
+        assert not run.head and not run.corrections
+        run = require(await store.owner_resume(run), "developing")
         for state in ("verifying", "pr_pending"):
             await candidate.candidate(db, run, root, "fixture", SecretStr("fake"), 10)
             run = require(await store.get(run.id), state)
-        assert calls == ["developer", "developer", "developer", "qa"]
+        assert calls == ["developer", "developer", "developer", "developer", "qa"]
         async with db.begin() as c:
             item = await pulls.candidate(c, run, root)
             assert pulls.validate(item)["modified"] == 2

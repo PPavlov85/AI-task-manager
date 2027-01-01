@@ -8,6 +8,16 @@ type Action = Schema["Decision"]["action"];
 const label = (s: string) => s.replaceAll("_", " ");
 const cost = (n?: string | null) => (n == null ? "Unknown cost" : "$" + n);
 
+const rejectedEdits: Record<string, string> = {
+  developer_format:
+    "The Developer returned incomplete or incorrectly formatted file contents.",
+  developer_path:
+    "The Developer repeated a file or selected a path outside the approved edits.",
+  developer_size: "A Developer file exceeded the 32 KiB limit.",
+  developer_filtered:
+    "The safety check blocked a file containing possible credentials or invalid text.",
+};
+
 const failures: Record<string, string> = {
   http_400:
     "OpenRouter rejected the request (400). Check the model parameters.",
@@ -320,11 +330,29 @@ export default function Monitor({
                     )}
                   </div>
                 )}
+                {r.reason && rejectedEdits[r.reason] && (
+                  <p role="alert">
+                    {rejectedEdits[r.reason]} No files were written. Review the
+                    ticket and Developer model in Settings. Resolve and resume
+                    requests a fresh reply and may incur a charge.
+                  </p>
+                )}
+                {(r.reason === "developer_checkout" ||
+                  r.reason === "developer_commit") && (
+                  <p role="alert">
+                    {r.reason === "developer_checkout"
+                      ? "The worker could not verify the checkout after the Developer replied."
+                      : "The worker could not finish saving the Developer edits. The checkout may contain partial changes."}{" "}
+                    Have the operator inspect the branch, working tree and
+                    permissions before resuming. Another request may incur a
+                    charge.
+                  </p>
+                )}
                 {r.reason === "infrastructure" && (
                   <p role="alert">
-                    Check worker connectivity, GitHub access, Docker and
-                    checkout permissions. Verify any external changes before
-                    resuming.
+                    {r.developer_replied
+                      ? "The Developer replied and the cost was recorded. No candidate was saved. The earlier worker did not record the exact cause. Verify the checkout before choosing Resolve and resume. A new request may incur a charge."
+                      : "Check worker connectivity, GitHub access, Docker and checkout permissions. Verify any external changes before resuming."}
                   </p>
                 )}
                 {r.reason === "correction_exhausted" && (
