@@ -2533,7 +2533,12 @@ async def autorun_scenario(url: URL, root: Path, patch: pytest.MonkeyPatch) -> N
         with pytest.raises(ValueError):
             await reconcile_charge(db, pending, Decimal(".002"))
         assert await autorun.ready(db) == []
-        from task_manager.adapters.postgres.worker_settings import Change, change, read
+        from task_manager.adapters.postgres.worker_settings import (
+            Change,
+            ResetUsage,
+            change,
+            read,
+        )
 
         async def edit_limits(project: int, resume: bool) -> Change:
             async with db.connect() as conn:
@@ -2551,6 +2556,21 @@ async def autorun_scenario(url: URL, root: Path, patch: pytest.MonkeyPatch) -> N
         for blocked in (3, 6):
             with pytest.raises(Conflict):
                 await change(db, blocked, await edit_limits(blocked, True))
+        async with db.connect() as conn:
+            before_reset = await read(conn, 2)
+        assert before_reset and before_reset.requests > 0
+        reset_command = ResetUsage(version=before_reset.version)
+        reset = await change(db, 2, reset_command)
+        assert reset.requests == reset.tools == reset.seconds == 0
+        assert reset.request_limit == before_reset.request_limit
+        assert (await worker_snapshot(db, 2))["completion"] == report
+        assert await autorun.ready(db) == []
+        with pytest.raises(Conflict):
+            await change(db, 2, reset_command)
+        with pytest.raises(Conflict):
+            await change(
+                db, 4, ResetUsage(version=(await edit_limits(4, False)).version)
+            )
         edit = await edit_limits(4, False)
         saved_limits = await change(db, 4, edit)
         assert (

@@ -349,6 +349,12 @@ def create_app(
         async with db.connect() as c:
             return await worker_settings.read(c, project_id)
 
+    @app.post(base + "/worker-limits/reset")
+    async def reset_worker_usage(
+        project_id: ProjectId, body: worker_settings.ResetUsage
+    ) -> worker_settings.UsageView:
+        return await worker_settings.change(db, project_id, body)
+
     @app.put(base + "/worker-limits")
     async def update_limits(
         project_id: ProjectId, body: worker_settings.Change

@@ -27,6 +27,12 @@ function open(busy = false) {
   };
   const writes: RequestInit[] = [];
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (url === "/api/v1/projects/3/worker-limits/reset") {
+      writes.push(init);
+      view.requests = view.tools = view.seconds = 0;
+      view.version = "reset";
+      return Response.json(view);
+    }
     expect(url).toBe("/api/v1/projects/3/worker-limits");
     if (init.method === "PUT") {
       writes.push(init);
@@ -80,6 +86,7 @@ it("locks changes while the worker is busy", async () => {
   open(true);
   expect(await screen.findByLabelText("Tool calls")).toBeDisabled();
   expect(screen.getByText("Save and resume")).toBeDisabled();
+  expect(screen.getByText("Reset usage")).toBeDisabled();
 });
 it("refreshes counters, confirms unchanged usage and retries failed reads without saving", async () => {
   const { view, writes, user } = open();
@@ -102,4 +109,25 @@ it("refreshes counters, confirms unchanged usage and retries failed reads withou
   await refresh();
   await screen.findByText("30 of 48 used");
   expect(writes).toHaveLength(0);
+});
+it("resets only counters after confirmation without saving or resuming", async () => {
+  const { writes, user } = open();
+  vi.stubGlobal(
+    "confirm",
+    vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true),
+  );
+  const button = await screen.findByText("Reset usage");
+  await user.click(button);
+  expect(writes).toHaveLength(0);
+  await user.click(button);
+  await screen.findByText("0 of 8 used");
+  expect(screen.getByText("0 of 48 used")).toBeVisible();
+  expect(screen.getByText("0 of 900 used")).toBeVisible();
+  expect(screen.getByText("Reset usage")).toBeDisabled();
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toMatchObject({
+    method: "POST",
+    headers: { "X-CSRF-Token": "owner" },
+    body: JSON.stringify({ version: "v1" }),
+  });
 });

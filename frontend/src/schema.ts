@@ -128,6 +128,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/worker-limits/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reset Worker Usage */
+        post: operations["reset_worker_usage_api_v1_projects__project_id__worker_limits_reset_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/monitor": {
         parameters: {
             query?: never;
@@ -700,6 +717,11 @@ export interface components {
             /** Repository Id */
             repository_id: number;
         };
+        /** ResetUsage */
+        ResetUsage: {
+            /** Version */
+            version: string;
+        };
         /** ReviewTicket */
         ReviewTicket: {
             /** Ticket Id */
@@ -1250,6 +1272,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["Change"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UsageView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reset_worker_usage_api_v1_projects__project_id__worker_limits_reset_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResetUsage"];
             };
         };
         responses: {

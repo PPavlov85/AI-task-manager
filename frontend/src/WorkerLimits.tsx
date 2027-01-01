@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Gauge, Play, RefreshCw } from "lucide-react";
+import { Gauge, Play, RefreshCw, RotateCcw } from "lucide-react";
 import { api, Failure, type Schema } from "./api";
 
 type Props = { project: number; csrf: string; expire: () => void };
@@ -41,6 +41,55 @@ export default function WorkerLimits(props: Props) {
         ? "Usage refreshed. No changes."
         : "Usage refreshed. Latest worker limits and counters loaded.",
     );
+  }
+
+  async function resetUsage(form: HTMLFormElement) {
+    if (!data || saving || query.isFetching || data.busy || data.ticket) return;
+    const values = new FormData(form);
+    if (fields.some(([name]) => Number(values.get(name)) !== data[name])) {
+      setError("Save your limit changes or undo them before resetting usage.");
+      return;
+    }
+    if (
+      !window.confirm(
+        "Reset worker usage to zero? This clears " +
+          data.requests +
+          " AI requests, " +
+          data.tools +
+          " tool calls and " +
+          data.seconds +
+          " seconds. Limits, project history and OpenRouter charges stay unchanged. Execution will not start.",
+      )
+    )
+      return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      await api<Usage>(path + "/reset", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": props.csrf,
+        },
+        body: JSON.stringify({
+          version: data.version,
+        } satisfies Schema["ResetUsage"]),
+      });
+      setNotice(
+        "Worker counters reset to zero. Limits and spending history are unchanged.",
+      );
+      await query.refetch();
+    } catch (e) {
+      if (e instanceof Failure && e.status === 401) return props.expire();
+      setError(
+        e instanceof Failure && e.status === 409
+          ? "Usage changed or a ticket is still open. Refresh usage and wait for execution to finish."
+          : "Could not confirm the reset. Refresh usage before retrying.",
+      );
+    } finally {
+      setSaving(false);
+    }
   }
 
   async function save(form: HTMLFormElement, resume: boolean) {
@@ -189,7 +238,25 @@ export default function WorkerLimits(props: Props) {
                 Save and resume
               </button>
             )}
+            <button
+              type="button"
+              disabled={
+                saving ||
+                query.isFetching ||
+                data.busy ||
+                !!data.ticket ||
+                !(data.requests || data.tools || data.seconds)
+              }
+              onClick={(e) => void resetUsage(e.currentTarget.form!)}
+            >
+              <RotateCcw /> Reset usage
+            </button>
           </div>
+          {data.ticket && (
+            <small>
+              Reset is available once the active ticket is finished.
+            </small>
+          )}
         </form>
       )}
       {error && <p role="alert">{error}</p>}
