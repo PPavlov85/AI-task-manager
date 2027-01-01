@@ -1335,6 +1335,7 @@ async def publication_scenario(url: URL, cut: str) -> None:
                     == "paused"
                 )
             partial = await workspace(db, 1)
+            assert not partial["complete"]
             assert not partial["ready"] and partial["publication"] == "paused"
             assert (
                 partial["tickets"][0]["issue_number"] == 1
@@ -2395,6 +2396,7 @@ async def autorun_scenario(url: URL, root: Path, patch: pytest.MonkeyPatch) -> N
 
         done = await worker_snapshot(db, 2)
         assert done["run"] is None
+        assert (await workspace(db, 2))["complete"]
         report = done["completion"]
         assert report["totals"]["calls"] == sum(r["calls"] for r in report["roles"]) > 0
         assert report["totals"]["known_cost"] == done["known"]

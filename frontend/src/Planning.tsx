@@ -298,6 +298,27 @@ function Review({
       history.current.scrollTop = history.current.scrollHeight;
   }, [turns.length]);
   const locked = stale || busy;
+  const unsent = !!message.trim();
+  const needsDiscussion =
+    view.complete && turns.at(-1)?.owner === "Execution update";
+  const publicationBusy =
+    status === "approved" &&
+    (view.publication === "queued" || view.publication === "running");
+  const cannotDesign =
+    locked ||
+    view.design_blocked ||
+    publicationBusy ||
+    !!editing ||
+    unsent ||
+    !turns.length;
+  const editable = tickets.map(
+    ({ ticket_id, description, acceptance_criteria, dependencies }) => ({
+      ticket_id,
+      description,
+      acceptance_criteria,
+      dependencies,
+    }),
+  );
   const act = (action: Action, payload: object = {}) =>
     void command(action, version, revision, payload);
   function change(i: number, values: Partial<Ticket>) {
@@ -428,9 +449,11 @@ function Review({
               />
             </label>
             <small>
-              {view.discussion
-                ? "The Architect uses your saved chat and selected project files to propose a design and tickets. Answer any questions here, then generate again."
-                : "Offline planner · Each message creates a new draft."}
+              {needsDiscussion
+                ? "All tickets are merged. Discuss new requirements with the Manager to generate another plan."
+                : view.discussion
+                  ? "The Architect uses your saved chat and selected project files to propose a design and tickets. Answer any questions here, then generate again."
+                  : "Offline planner · Each message creates a new draft."}
             </small>
             <button
               className="primary"
@@ -444,11 +467,11 @@ function Review({
                 className="primary"
                 type="button"
                 disabled={
-                  locked ||
+                  cannotDesign ||
+                  view.redesign_only ||
+                  needsDiscussion ||
                   !!view.updates ||
-                  !!editing ||
-                  !turns.length ||
-                  !!message.trim()
+                  view.needs_interface
                 }
                 onClick={() => {
                   if (
@@ -518,10 +541,15 @@ function Review({
                       GitHub Project <ExternalLink size={14} />
                     </a>
                   )}
-                  {ready && view.discussion && (
+                  {view.ready && view.discussion && (
                     <button
                       className="primary"
-                      disabled={!!message.trim() || !!editing}
+                      disabled={
+                        !ready ||
+                        cannotDesign ||
+                        view.complete ||
+                        view.needs_interface
+                      }
                       onClick={() => {
                         if (
                           window.confirm(
@@ -550,7 +578,7 @@ function Review({
                   revision. Start execution separately.
                 </p>
               )}
-              <fieldset disabled={locked}>
+              <fieldset disabled={locked || unsent}>
                 {(editing ?? tickets).map((ticket, i) => {
                   const design = view.architecture?.work[ticket.ticket_id];
                   const issue = tickets.find(
@@ -711,11 +739,14 @@ function Review({
                     <button onClick={() => edit(null)}>Cancel</button>
                     <button
                       className="primary"
-                      disabled={editing.some(
-                        (t) =>
-                          !t.description.trim() ||
-                          t.acceptance_criteria.some((c) => !c.trim()),
-                      )}
+                      disabled={
+                        JSON.stringify(editing) === JSON.stringify(editable) ||
+                        editing.some(
+                          (t) =>
+                            !t.description.trim() ||
+                            t.acceptance_criteria.some((c) => !c.trim()),
+                        )
+                      }
                       onClick={() => act("edit", { tickets: editing })}
                     >
                       Save new revision
@@ -726,23 +757,16 @@ function Review({
                     <div className="actions">
                       {(!view.architecture || status === "draft") && (
                         <button
+                          disabled={
+                            !tickets.length ||
+                            view.complete ||
+                            view.design_blocked ||
+                            publicationBusy ||
+                            view.redesign_only
+                          }
                           onClick={() => {
                             confirm(false);
-                            edit(
-                              tickets.map(
-                                ({
-                                  ticket_id,
-                                  description,
-                                  acceptance_criteria,
-                                  dependencies,
-                                }) => ({
-                                  ticket_id,
-                                  description,
-                                  acceptance_criteria,
-                                  dependencies,
-                                }),
-                              ),
-                            );
+                            edit(editable);
                           }}
                         >
                           Edit tickets
@@ -784,7 +808,12 @@ function Review({
             </>
           )}
           <small className="gate">
-            {ready ? (
+            {view.complete ? (
+              <>
+                <Check />
+                All tickets merged
+              </>
+            ) : ready ? (
               <>
                 <Check />
                 Revision ready for execution

@@ -153,6 +153,9 @@ class ReviewTicket(Ticket):
 
 
 class PlanningView(BaseModel):
+    complete: bool = False
+    design_blocked: bool = False
+    redesign_only: bool = False
     architecture: Architecture | None = None
     updates: list[Ticket] | None = None
     needs_interface: bool = False

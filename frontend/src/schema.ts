@@ -584,6 +584,21 @@ export interface components {
         };
         /** PlanningView */
         PlanningView: {
+            /**
+             * Complete
+             * @default false
+             */
+            complete: boolean;
+            /**
+             * Design Blocked
+             * @default false
+             */
+            design_blocked: boolean;
+            /**
+             * Redesign Only
+             * @default false
+             */
+            redesign_only: boolean;
             architecture?: components["schemas"]["Architecture"] | null;
             /** Updates */
             updates?: components["schemas"]["Ticket"][] | null;

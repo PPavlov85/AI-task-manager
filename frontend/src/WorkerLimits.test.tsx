@@ -42,7 +42,7 @@ function open(busy = false) {
       <WorkerLimits project={3} csrf="owner" expire={vi.fn()} />
     </QueryClientProvider>,
   );
-  return { writes, user: userEvent.setup() };
+  return { view, writes, user: userEvent.setup() };
 }
 
 it("preserves usage and requires explicit confirmation to resume", async () => {
@@ -80,4 +80,26 @@ it("locks changes while the worker is busy", async () => {
   open(true);
   expect(await screen.findByLabelText("Tool calls")).toBeDisabled();
   expect(screen.getByText("Save and resume")).toBeDisabled();
+});
+it("refreshes counters, confirms unchanged usage and retries failed reads without saving", async () => {
+  const { view, writes, user } = open();
+  await screen.findByText(/8 of 8 used/);
+  const refresh = () => user.click(screen.getByText("Refresh usage"));
+  await refresh();
+  await screen.findByText("Usage refreshed. No changes.");
+  view.tools = 30;
+  view.version = "v2";
+  await refresh();
+  await screen.findByText("30 of 48 used");
+  const original = globalThis.fetch;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue(new Response(null, { status: 500 })),
+  );
+  await refresh();
+  await screen.findByText("Could not load worker usage.");
+  vi.stubGlobal("fetch", original);
+  await refresh();
+  await screen.findByText("30 of 48 used");
+  expect(writes).toHaveLength(0);
 });
