@@ -298,3 +298,22 @@ def test_rejected_replacement_is_safe(reply: str, reason: str) -> None:
     with pytest.raises(InvalidReplacement) as exc:
         changes(edit, {"index.html": document(UI), "server.js": document(SERVER)})
     assert str(exc.value) == reason
+
+
+def test_project_key_budget() -> None:
+    info = {"limit": 2, "limit_remaining": 1.98}
+    discussion.check_key_budget(info, Decimal(200) / 100)
+    discussion.check_key_budget(info, Decimal(3))
+    with pytest.raises(DiscussionDenied, match="provider_over_cap"):
+        discussion.check_key_budget(info, Decimal("0.10"))
+    cases: list[tuple[dict[str, object], str]] = [
+        ({"limit": None}, "provider_uncapped"),
+        ({"limit_remaining": 0}, "provider_exhausted"),
+        ({"limit_reset": "monthly"}, "provider_reset"),
+        ({"limit_remaining": None}, "key_check"),
+        ({"limit_remaining": "NaN"}, "key_check"),
+        ({"limit_remaining": 3}, "key_check"),
+    ]
+    for override, reason in cases:
+        with pytest.raises(DiscussionDenied, match=reason):
+            discussion.check_key_budget({**info, **override}, Decimal(2))

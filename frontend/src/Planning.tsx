@@ -75,6 +75,14 @@ const managerErrors: Record<string, string> = {
     "An earlier Manager request is pending. Refresh the conversation. If it stays pending, check its provider activity.",
   project_budget:
     "The project spending threshold has been reached. Review the threshold in Settings.",
+  provider_uncapped:
+    "This OpenRouter key has no spending limit. Set a key limit at or below the project's spending threshold.",
+  provider_reset:
+    "This OpenRouter key resets automatically. Use a key with a non-resetting spending limit.",
+  provider_exhausted:
+    "The OpenRouter key has no remaining allowance. Review its usage and limit in OpenRouter.",
+  provider_over_cap:
+    "The OpenRouter key limit exceeds the project's saved spending threshold. Lower the key limit or review the threshold in Settings.",
   provider_budget:
     "The OpenRouter key failed the budget check. Review its remaining credit and spending cap.",
   manager_project:
