@@ -1,3 +1,4 @@
+import { CircleCheck, GitMerge } from "lucide-react";
 import { modelResults, testModels } from "./modelChecks";
 import { useEffect, useRef, useState } from "react";
 import { api, Failure, type Schema } from "./api";
@@ -125,6 +126,7 @@ export default function Monitor({
     };
   }, [path]);
   const r = data?.run;
+  const done = data?.completion;
   const requestInfo = r?.pending_request;
   const [availability, setAvailability] = useState("");
   useEffect(() => {
@@ -242,7 +244,71 @@ export default function Monitor({
       {data && (
         <div className="planColumns">
           <section>
-            {r ? (
+            {done ? (
+              <>
+                <div className="completionBanner">
+                  <CircleCheck size={38} aria-hidden="true" />
+                  <div>
+                    <h2>Project complete</h2>
+                    <p>
+                      {done.tickets.length === 1
+                        ? "1 ticket"
+                        : "All " + done.tickets.length + " tickets"}
+                      merged into <b>{done.branch}</b>
+                    </p>
+                  </div>
+                </div>
+                <small>
+                  Revision {done.revision} · Last merge{" "}
+                  {new Date(done.finished_at).toLocaleString()}
+                </small>
+                <h3>Merged tickets</h3>
+                <ol className="finishedTickets">
+                  {done.tickets.map((t) => (
+                    <li key={t.ticket_id}>
+                      <GitMerge size={18} aria-hidden="true" />
+                      <div>
+                        <b>{t.ticket_id}</b> · {t.description}
+                        {repo && (
+                          <div className="finishedLinks">
+                            {t.issue_number && (
+                              <a
+                                href={repo + "/issues/" + t.issue_number}
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                Issue #{t.issue_number}
+                              </a>
+                            )}
+                            {t.pr_number && (
+                              <a
+                                href={repo + "/pull/" + t.pr_number}
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                Pull request #{t.pr_number}
+                              </a>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+                <div className="finishedLinks">
+                  {openManager && (
+                    <button className="primary" onClick={openManager}>
+                      Open Manager &amp; plan
+                    </button>
+                  )}
+                  {repo && (
+                    <a href={repo} target="_blank" rel="noreferrer">
+                      View repository
+                    </a>
+                  )}
+                </div>
+              </>
+            ) : r ? (
               <>
                 <small>
                   Revision {r.revision} · Attempt {r.attempt}

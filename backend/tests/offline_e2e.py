@@ -527,11 +527,15 @@ async def after_restart(
         world.trace.append("manual-merge")
         await merge.click()
         await p.get_by_text("T2 · alpha", exact=False).wait_for(timeout=15000)
+        await expect(p.get_by_text("Project complete")).to_have_count(0)
         assert world.merges == ["alpha"]
         world.trace.append("automatic-merge")
         world.strict = True
         await execution(p, "beta")
-        await expect(p.locator(".monitor strong")).to_have_text("merged", timeout=15000)
+        await expect(p.get_by_role("heading", name="Project complete")).to_be_visible(
+            timeout=15000
+        )
+        await expect(p.locator(".finishedTickets li")).to_have_count(1)
         assert world.merges == ["alpha", "beta"]
     async with db.connect() as c:
         assert await c.scalar(

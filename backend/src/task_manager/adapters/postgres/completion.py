@@ -11,7 +11,7 @@ WITH RECURSIVE scope AS (
 ), current_plan AS (
     SELECT * FROM scope WHERE revision=(SELECT max(revision) FROM plan_revisions WHERE project_id=:p)
 ), latest_merge AS (
-    SELECT DISTINCT ON (s.ticket_id) s.*
+    SELECT DISTINCT ON (s.ticket_id) s.*,r.released_at,r.pr_number
     FROM scope s JOIN ticket_runs r USING(project_id,revision,ticket_id)
     JOIN projects p ON p.id=r.project_id
     WHERE r.state='merged' AND r.released_at IS NOT NULL AND r.target_branch=p.target_branch
