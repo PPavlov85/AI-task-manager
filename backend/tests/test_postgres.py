@@ -2289,7 +2289,9 @@ async def autorun_scenario(url: URL, root: Path, patch: pytest.MonkeyPatch) -> N
             "script",
             1,
             1,
-            None if name == "7A" else Decimal(".01" if name == "6A" else ".001"),
+            None
+            if name == "7A"
+            else Decimal({"6A": ".01", "4A": ".10", "1A": ".05"}.get(name, ".001")),
             1,
             0,
             None,
@@ -2372,7 +2374,8 @@ async def autorun_scenario(url: URL, root: Path, patch: pytest.MonkeyPatch) -> N
               UPDATE projects SET models=models||'{"architect":"script"}'::jsonb WHERE id=8;
               UPDATE worker_limits SET request_limit=12,tool_limit=80 WHERE project_id=8;
               UPDATE worker_limits SET tool_limit=1 WHERE project_id=4;
-              UPDATE worker_limits SET elapsed=seconds_limit WHERE project_id=5;
+              UPDATE worker_limits SET elapsed=seconds_limit,stopped='budget' WHERE project_id=5;
+              UPDATE worker_limits SET request_limit=1,tool_limit=1,elapsed=seconds_limit WHERE project_id=2;
               UPDATE projects SET spending_cents=1 WHERE id=6;
               INSERT INTO plan_revisions(project_id,revision,status) SELECT id,1,'approved' FROM projects;
               INSERT INTO approvals(project_id,revision,approved) SELECT id,1,true FROM projects;
@@ -2431,7 +2434,7 @@ async def autorun_scenario(url: URL, root: Path, patch: pytest.MonkeyPatch) -> N
             )
             assert await c.scalar(
                 text(
-                    "SELECT corrections=1 AND state='paused' FROM ticket_runs WHERE project_id=1"
+                    "SELECT reason='budget' AND state='paused' FROM ticket_runs WHERE project_id=1"
                 )
             )
             unknown = await c.scalar(
@@ -2454,7 +2457,7 @@ async def autorun_scenario(url: URL, root: Path, patch: pytest.MonkeyPatch) -> N
             )
             assert await c.scalar(
                 text(
-                    "SELECT tools=1 AND requests=1 FROM worker_limits WHERE project_id=4"
+                    "SELECT tools>=1 AND requests=1 FROM worker_limits WHERE project_id=4"
                 )
             )
             assert await c.scalar(
@@ -2533,68 +2536,30 @@ async def autorun_scenario(url: URL, root: Path, patch: pytest.MonkeyPatch) -> N
         with pytest.raises(ValueError):
             await reconcile_charge(db, pending, Decimal(".002"))
         assert await autorun.ready(db) == []
-        from task_manager.adapters.postgres.worker_settings import (
-            Change,
-            ResetUsage,
-            change,
-            read,
-        )
+        from task_manager.adapters.postgres.worker_settings import Resume, change, read
 
-        async def edit_limits(project: int, resume: bool) -> Change:
+        async def resume(project: int) -> Resume:
             async with db.connect() as conn:
-                current_limits = await read(conn, project)
-            assert current_limits
-            return Change(
-                version=current_limits.version,
-                request_limit=20,
-                tool_limit=80,
-                seconds_limit=240,
-                resume=resume,
-            )
+                current = await read(conn, project)
+            assert current
+            return Resume(version=current.version)
 
-        assert "Worker limits" in (await worker_snapshot(db, 5))["idle_reason"]
-        for blocked in (3, 6):
+        assert "spending threshold" in (await worker_snapshot(db, 5))["idle_reason"]
+        for blocked in (2, 3, 4, 6):
             with pytest.raises(Conflict):
-                await change(db, blocked, await edit_limits(blocked, True))
-        async with db.connect() as conn:
-            before_reset = await read(conn, 2)
-        assert before_reset and before_reset.requests > 0
-        reset_command = ResetUsage(version=before_reset.version)
-        reset = await change(db, 2, reset_command)
-        assert reset.requests == reset.tools == reset.seconds == 0
-        assert reset.request_limit == before_reset.request_limit
-        assert (await worker_snapshot(db, 2))["completion"] == report
-        assert await autorun.ready(db) == []
-        with pytest.raises(Conflict):
-            await change(db, 2, reset_command)
-        with pytest.raises(Conflict):
-            await change(
-                db, 4, ResetUsage(version=(await edit_limits(4, False)).version)
+                await change(db, blocked, await resume(blocked))
+        async with db.begin() as conn:
+            assert await conn.scalar(
+                text(
+                    "SELECT requests>request_limit AND tools>tool_limit AND elapsed>seconds_limit FROM worker_limits WHERE project_id=2"
+                )
             )
-        edit = await edit_limits(4, False)
-        saved_limits = await change(db, 4, edit)
-        assert (
-            saved_limits.budget_stop
-            and saved_limits.tools == 1
-            and saved_limits.requests == 1
-        )
-        with pytest.raises(Conflict):
-            await change(db, 4, edit)
-        with pytest.raises(Conflict):
-            await change(
-                db,
-                4,
-                edit.model_copy(
-                    update={
-                        "version": saved_limits.version,
-                        "tool_limit": 1,
-                        "resume": True,
-                    }
-                ),
-            )
+            await conn.execute(text("UPDATE projects SET spending_cents=20 WHERE id=4"))
         for project in (4, 5):
-            resumed = await change(db, project, await edit_limits(project, True))
-            assert not resumed.budget_stop
+            command = await resume(project)
+            assert not (await change(db, project, command)).budget_stop
+            with pytest.raises(Conflict):
+                await change(db, project, command)
         assert set(await autorun.ready(db)) == {4, 5}
         await autorun.turn(db, 5, root / "runs", settings)
         await autorun.turn(db, 5, root / "runs", settings)

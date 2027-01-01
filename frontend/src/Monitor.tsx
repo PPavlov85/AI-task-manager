@@ -246,6 +246,29 @@ export default function Monitor({
       project.github.owner +
       "/" +
       project.github.repository;
+  async function resumeBudget(version: string) {
+    if (!ready.current || pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    setNotice("");
+    try {
+      await api(path + "/budget/resume", {
+        method: "POST",
+        body: JSON.stringify({ version }),
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      });
+    } catch (e) {
+      if (e instanceof Failure && e.status === 401) logout.current();
+      else
+        setNotice(
+          "Could not resume. Check spending and the latest ticket status.",
+        );
+    } finally {
+      refresh.current();
+      pending.current = false;
+      setBusy(false);
+    }
+  }
   async function startPlan(revision: number) {
     if (!ready.current || pending.current) return;
     pending.current = true;
@@ -324,6 +347,15 @@ export default function Monitor({
         {data?.unknown ? " · " + data.unknown + " unpriced calls" : ""}
       </p>
       {notice && <p role="alert">{notice}</p>}
+      {data?.budget_version && (
+        <button
+          className="primary"
+          disabled={busy || !fresh}
+          onClick={() => void resumeBudget(data.budget_version!)}
+        >
+          Resume execution
+        </button>
+      )}
       {data && (
         <div className="planColumns">
           <section>
@@ -461,8 +493,8 @@ export default function Monitor({
                 )}
                 {r.reason === "budget" && (
                   <p role="alert">
-                    Open Settings → Worker limits. Check spending, increase any
-                    exhausted limits and choose Save and resume.
+                    Review Spending threshold (USD) in Settings. Once funds are
+                    available, choose Resume execution.
                   </p>
                 )}
                 {r.reason === "no_changes" && (

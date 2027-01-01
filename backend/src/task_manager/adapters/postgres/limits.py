@@ -34,8 +34,6 @@ async def charge(
         UPDATE worker_limits w SET requests=requests+:n,tools=tools+:tools,pending=:inv
         FROM projects p WHERE p.id=:project AND w.project_id=p.id
         AND stopped IS NULL AND pending IS NULL AND started IS NOT NULL
-        AND requests+:n<=request_limit AND tools+:tools<=tool_limit
-        AND elapsed+extract(epoch FROM clock_timestamp()-started)<seconds_limit
         AND NOT EXISTS (SELECT FROM provider_usage WHERE project_id=p.id AND run_id IS NOT NULL AND cost_usd IS NULL)
         AND 100*coalesce((SELECT sum(cost_usd) FROM provider_usage WHERE project_id=p.id),0)<p.spending_cents
         RETURNING w.project_id"""),

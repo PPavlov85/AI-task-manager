@@ -110,25 +110,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/projects/{project_id}/worker-limits": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Limits */
-        get: operations["get_limits_api_v1_projects__project_id__worker_limits_get"];
-        /** Update Limits */
-        put: operations["update_limits_api_v1_projects__project_id__worker_limits_put"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/projects/{project_id}/worker-limits/reset": {
+    "/api/v1/projects/{project_id}/budget/resume": {
         parameters: {
             query?: never;
             header?: never;
@@ -137,8 +119,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Reset Worker Usage */
-        post: operations["reset_worker_usage_api_v1_projects__project_id__worker_limits_reset_post"];
+        /** Resume Budget */
+        post: operations["resume_budget_api_v1_projects__project_id__budget_resume_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -427,19 +409,6 @@ export interface components {
             /** Requirements */
             requirements: string[];
         };
-        /** Change */
-        Change: {
-            /** Request Limit */
-            request_limit: number;
-            /** Tool Limit */
-            tool_limit: number;
-            /** Seconds Limit */
-            seconds_limit: number;
-            /** Version */
-            version: string;
-            /** Resume */
-            resume: boolean;
-        };
         /** CheckResult */
         CheckResult: {
             /** Name */
@@ -573,6 +542,8 @@ export interface components {
             needs_interface: boolean;
             /** Start Revision */
             start_revision?: number | null;
+            /** Budget Version */
+            budget_version?: string | null;
             /** Idle Reason */
             idle_reason?: string | null;
             /** Timeline */
@@ -717,8 +688,8 @@ export interface components {
             /** Repository Id */
             repository_id: number;
         };
-        /** ResetUsage */
-        ResetUsage: {
+        /** Resume */
+        Resume: {
             /** Version */
             version: string;
         };
@@ -879,20 +850,8 @@ export interface components {
         };
         /** UsageView */
         UsageView: {
-            /** Request Limit */
-            request_limit: number;
-            /** Tool Limit */
-            tool_limit: number;
-            /** Seconds Limit */
-            seconds_limit: number;
             /** Version */
             version: string;
-            /** Requests */
-            requests: number;
-            /** Tools */
-            tools: number;
-            /** Seconds */
-            seconds: number;
             /** Busy */
             busy: boolean;
             /** Budget Stop */
@@ -901,8 +860,6 @@ export interface components {
             spending_available: boolean;
             /** Revision */
             revision: number | null;
-            /** Ticket */
-            ticket: string | null;
         };
         /** ValidationError */
         ValidationError: {
@@ -1231,38 +1188,7 @@ export interface operations {
             };
         };
     };
-    get_limits_api_v1_projects__project_id__worker_limits_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                project_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UsageView"] | null;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    update_limits_api_v1_projects__project_id__worker_limits_put: {
+    resume_budget_api_v1_projects__project_id__budget_resume_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -1273,42 +1199,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["Change"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UsageView"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    reset_worker_usage_api_v1_projects__project_id__worker_limits_reset_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                project_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ResetUsage"];
+                "application/json": components["schemas"]["Resume"];
             };
         };
         responses: {

@@ -251,7 +251,6 @@ class Manager:
                 "chat/completions",
                 json={
                     "model": model,
-                    "max_tokens": 4096 if generate else 800,
                     **({"response_format": response_format} if generate else {}),
                     "provider": {
                         "data_collection": "deny",

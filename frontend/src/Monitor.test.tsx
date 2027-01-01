@@ -329,3 +329,17 @@ it("distinguishes partial totals from zero and shows role usage", async () => {
   await userEvent.click(screen.getByText("Usage by role"));
   expect(screen.getByRole("rowheader", { name: "QA" })).toBeVisible();
 });
+
+it("resumes a funded budget pause with the displayed version", async () => {
+  const { fetch } = setup({ ...snapshot, run: null, budget_version: "funded" });
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Resume execution" }),
+  );
+  expect(fetch).toHaveBeenCalledWith(
+    "/api/v1/projects/1/budget/resume",
+    expect.objectContaining({
+      method: "POST",
+      body: JSON.stringify({ version: "funded" }),
+    }),
+  );
+});

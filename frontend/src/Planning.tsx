@@ -28,7 +28,7 @@ const managerErrors: Record<string, string> = {
   architect_ids:
     "The Architect returned the wrong ticket IDs. Ask the Manager to preserve the remaining IDs, then choose Design remaining tickets.",
   architect_json:
-    "The Architect returned unreadable JSON. Check the Architect model in Settings before retrying.",
+    "The Architect returned incomplete or invalid JSON. Check the finish reason in OpenRouter activity before retrying. Another request may incur a charge.",
   architect_unchanged_scope:
     "The Architect did not preserve the failed check and extend file permissions. The ticket is still paused. Discuss the dependency that needs editing, then choose Design remaining tickets. Use Resolve and resume if the existing permissions are sufficient.",
   architect_scope:

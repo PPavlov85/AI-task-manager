@@ -417,7 +417,7 @@ from a consistent snapshot on reconnect, on changes and every 15 seconds.
 Controls remain disabled while disconnected or refreshing. Pause and Cancel
 attempt retain the project slot. Cancellation fences future dispatch and stale
 results. It cannot undo external requests already sent. Reconcile outstanding
-work before choosing **Resolve and resume**. The initial implementation gets up to three automatic corrections. The Developer receives the latest failed check or QA feedback. After three failures the Architect, or an authorized Manager if no Architect is configured for execution, can direct one final repair or request an owner decision. When the reviewer asks a question, answer it in **Execution → Send feedback to Developer**. This authorizes the same single directed repair. Every call uses the project budget and every new commit needs checks and QA. Allow up to 11 model requests for the full path if every attempt reaches QA. The project limit applies across tickets.
+work before choosing **Resolve and resume**. The initial implementation gets up to three automatic corrections. The Developer receives the latest failed check or QA feedback. After three failures the Architect, or an authorized Manager if no Architect is configured for execution, can direct one final repair or request an owner decision. When the reviewer asks a question, answer it in **Execution → Send feedback to Developer**. This authorizes the same single directed repair. Every call uses the project budget and every new commit needs checks and QA. Spending accumulates across tickets.
 
 Check the full SHA, diff counts, checks and QA before using **Merge displayed
 head**. This records approval for that commit and requests merge when GitHub
@@ -476,7 +476,7 @@ trusted registry. QA receives the actual diff and check evidence.
 
 #### Accounting and recovery
 
-Project counters persist across tickets, corrections and restarts. Requests
+The three legacy limit columns are ignored. Request, tool and runtime counters are informational and persist across tickets, corrections and restarts. Requests
 are reserved before inference. Tools count selected reads, diffs, required
 checks, patches and PR or merge steps. Reservations are conservative if a
 step fails. Time counts active turns, including interruption until recovery.
@@ -493,7 +493,7 @@ unpriced invocation ID and the verified USD amount with
 `cd backend && uv run --locked task-manager-worker --reconcile INVOCATION USD`.
 Use zero only for a verified zero charge. An unresolved amount keeps the
 project stopped. For a budget stop, review the project, authorize any increase,
-then update its limits and clear `stopped` only where `stopped='budget'`.
+save the spending threshold in Settings and choose Resume execution in Execution.
 Preserve accumulated counters. Inspect local and remote effects before
 resolving a paused run in Execution. Restart the worker afterward.
 
@@ -592,7 +592,7 @@ container with temporary storage, worker and four Git repositories. The
 test uses the application’s offline planning roles and scripted Developer
 and QA responses. GitHub preflight and HTTP replies are scripted. Fetch,
 push, merge and isolated Docker checks use real local tools. Only the
-project policy and worker limits are provisioned directly in PostgreSQL.
+project policy and worker enrollment are provisioned directly in PostgreSQL.
 
 The browser checks denied credentials, refusal, editing and approving a
 dependent plan, ordered publication, one QA correction and manual merge.

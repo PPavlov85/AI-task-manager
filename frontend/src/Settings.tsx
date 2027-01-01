@@ -1,4 +1,3 @@
-import WorkerLimits from "./WorkerLimits";
 import { modelResults, testModels } from "./modelChecks";
 import { useState, useEffect, useRef, type FormEvent } from "react";
 import {
@@ -426,9 +425,6 @@ export default function Settings({
           </footer>
         </fieldset>
       </form>
-      {project && (
-        <WorkerLimits project={project.id} csrf={csrf} expire={expire} />
-      )}
     </main>
   );
 }
