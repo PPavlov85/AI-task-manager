@@ -55,7 +55,7 @@ const snapshot = {
     },
   ],
 };
-function setup() {
+function setup(response: unknown = snapshot) {
   class Stream extends EventTarget {
     onopen = () => {};
     onerror = () => {};
@@ -71,7 +71,7 @@ function setup() {
     },
   );
   const fetch = vi.fn(async (_url: string, _init: RequestInit) =>
-    Response.json(snapshot),
+    Response.json(response),
   );
   vi.stubGlobal("fetch", fetch);
   render(<Monitor project={project} csrf="test" expire={vi.fn()} />);
@@ -275,20 +275,18 @@ it.each([
 it("offers the remaining correction budget only on explicit continuation of a legacy run", async () => {
   const { fetch } = setup();
   await screen.findByText("Pause");
-  fetch
-    .mockResolvedValueOnce(Response.json({}))
-    .mockResolvedValueOnce(
-      Response.json({
-        ...snapshot,
-        run: {
-          ...run,
-          state: "blocked",
-          reason: "correction_exhausted",
-          pr: null,
-          remaining_corrections: 2,
-        },
-      }),
-    );
+  fetch.mockResolvedValueOnce(Response.json({})).mockResolvedValueOnce(
+    Response.json({
+      ...snapshot,
+      run: {
+        ...run,
+        state: "blocked",
+        reason: "correction_exhausted",
+        pr: null,
+        remaining_corrections: 2,
+      },
+    }),
+  );
   await userEvent.click(screen.getByText("Pause"));
   const button = await screen.findByText("Continue automatic corrections");
   expect(fetch).toHaveBeenCalledTimes(3);
@@ -299,4 +297,35 @@ it("offers the remaining correction budget only on explicit continuation of a le
     head,
     expected_version: 5,
   });
+});
+it("distinguishes partial totals from zero and shows role usage", async () => {
+  const totals = {
+    role: null,
+    calls: 2,
+    input_tokens: 120,
+    output_tokens: 30,
+    missing_tokens: 1,
+    known_cost: "0.00012",
+    missing_cost: 1,
+  };
+  setup({
+    ...snapshot,
+    run: null,
+    completion: {
+      revision: 1,
+      branch: "develop",
+      finished_at: "2026-01-01",
+      tickets: [{ ticket_id: "A", description: "Add" }],
+      totals,
+      roles: [{ ...totals, role: "qa" }],
+    },
+  });
+  expect(await screen.findByText("Known tokens")).toBeVisible();
+  expect(screen.getByText("150", { selector: "dd" })).toBeVisible();
+  expect(
+    screen.getByText("Missing token counts for 1 of 2 calls."),
+  ).toBeVisible();
+  expect(screen.getByText("$0.00012")).toBeVisible();
+  await userEvent.click(screen.getByText("Usage by role"));
+  expect(screen.getByRole("rowheader", { name: "QA" })).toBeVisible();
 });

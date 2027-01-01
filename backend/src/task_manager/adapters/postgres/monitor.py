@@ -115,7 +115,19 @@ class FinishedTicket(BaseModel):
     pr_number: int | None
 
 
+class UsageSummary(BaseModel):
+    role: str | None
+    calls: int
+    input_tokens: int | None
+    output_tokens: int | None
+    missing_tokens: int
+    known_cost: str | None
+    missing_cost: int
+
+
 class Completion(BaseModel):
+    totals: UsageSummary
+    roles: list[UsageSummary]
     revision: int
     branch: str
     finished_at: datetime
@@ -243,7 +255,26 @@ async def snapshot(db: AsyncEngine, project: int) -> dict[str, Any]:
                 )
             ).all()
             if finished:
+                usage = (
+                    (
+                        await c.execute(
+                            text("""
+                    SELECT role,count(*) AS calls,sum(input_tokens) AS input_tokens,
+                        sum(output_tokens) AS output_tokens,
+                        count(*) FILTER (WHERE input_tokens IS NULL OR output_tokens IS NULL) AS missing_tokens,
+                        sum(cost_usd)::text AS known_cost,count(*)-count(cost_usd) AS missing_cost
+                    FROM provider_usage WHERE project_id=:p
+                    GROUP BY GROUPING SETS ((),(role)) ORDER BY grouping(role) DESC,role
+                """),
+                            params,
+                        )
+                    )
+                    .mappings()
+                    .all()
+                )
                 result["completion"] = {
+                    "totals": dict(usage[0]),
+                    "roles": [dict(row) for row in usage[1:]],
                     "revision": finished[0].revision,
                     "branch": finished[0].target_branch,
                     "finished_at": max(t.released_at for t in finished),

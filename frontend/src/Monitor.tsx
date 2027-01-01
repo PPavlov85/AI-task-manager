@@ -36,6 +36,89 @@ const failures: Record<string, string> = {
   unpriced: "OpenRouter returned a reply without a confirmed cost.",
 };
 
+function tokens(u: Schema["UsageSummary"]) {
+  if (u.input_tokens == null && u.output_tokens == null) return "Unavailable";
+  return ((u.input_tokens ?? 0) + (u.output_tokens ?? 0)).toLocaleString();
+}
+
+function UsageReport({ report }: { report: Schema["Completion"] }) {
+  const { totals: t, roles } = report;
+  return (
+    <>
+      <h3>Project usage</h3>
+      {!t.calls ? (
+        <p>No model usage recorded.</p>
+      ) : (
+        <>
+          <small>All revisions, including planning and corrections</small>
+          <dl className="usageStats">
+            <div>
+              <dt>{t.missing_tokens ? "Known tokens" : "Total tokens"}</dt>
+              <dd>{tokens(t)}</dd>
+            </div>
+            <div>
+              <dt>{t.missing_cost ? "Known cost" : "Total cost"}</dt>
+              <dd>{cost(t.known_cost)}</dd>
+            </div>
+            <div>
+              <dt>Model calls</dt>
+              <dd>{t.calls.toLocaleString()}</dd>
+            </div>
+          </dl>
+          <small>
+            Input {t.input_tokens?.toLocaleString() ?? "unavailable"} · Output{" "}
+            {t.output_tokens?.toLocaleString() ?? "unavailable"}
+          </small>
+          {t.missing_tokens > 0 && (
+            <small>
+              Missing token counts for {t.missing_tokens} of {t.calls} calls.
+            </small>
+          )}
+          {t.missing_cost > 0 && (
+            <small>
+              Missing costs for {t.missing_cost} of {t.calls} calls.
+            </small>
+          )}
+          <details className="roleUsage">
+            <summary>Usage by role</summary>
+            <div>
+              <table aria-label="Usage by role">
+                <thead>
+                  <tr>
+                    <th>Role</th>
+                    <th>Calls</th>
+                    <th>Tokens</th>
+                    <th>Cost</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {roles.map((u) => (
+                    <tr key={u.role}>
+                      <th scope="row">{u.role === "qa" ? "QA" : u.role}</th>
+                      <td>{u.calls}</td>
+                      <td>
+                        {tokens(u)}
+                        {u.missing_tokens > 0 && "*"}
+                      </td>
+                      <td>
+                        {cost(u.known_cost)}
+                        {u.missing_cost > 0 && "*"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {(t.missing_tokens > 0 || t.missing_cost > 0) && (
+              <small>* Some usage data is missing.</small>
+            )}
+          </details>
+        </>
+      )}
+    </>
+  );
+}
+
 function CheckResults({ checks }: { checks: Schema["CheckResult"][] }) {
   return checks.map((check) => (
     <p key={check.name}>
@@ -262,6 +345,7 @@ export default function Monitor({
                   Revision {done.revision} · Last merge{" "}
                   {new Date(done.finished_at).toLocaleString()}
                 </small>
+                <UsageReport report={done} />
                 <h3>Merged tickets</h3>
                 <ol className="finishedTickets">
                   {done.tickets.map((t) => (
