@@ -15,7 +15,13 @@ import "./planning.css";
 
 type View = Schema["PlanningView"];
 type Ticket = Schema["Ticket"];
-type Props = { project: Schema["Project"]; csrf: string; expire: () => void };
+type Composer = { message: string; setMessage: (text: string) => void };
+type Props = Composer & {
+  sent: () => void;
+  project: Schema["Project"];
+  csrf: string;
+  expire: () => void;
+};
 const managerErrors: Record<string, string> = {
   architect_ids:
     "The Architect returned the wrong ticket IDs. Ask the Manager to preserve the remaining IDs, then choose Design remaining tickets.",
@@ -91,7 +97,14 @@ type Action =
   | "approve"
   | "refuse";
 
-export default function Planning({ project, csrf, expire }: Props) {
+export default function Planning({
+  project,
+  csrf,
+  expire,
+  message,
+  setMessage,
+  sent,
+}: Props) {
   const base = "projects/" + project.id;
   const [generation, reload] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -173,6 +186,7 @@ export default function Planning({ project, csrf, expire }: Props) {
           "X-CSRF-Token": csrf,
         },
       });
+      if (action === "discussion" || action === "message") sent();
       await refresh();
     } catch (err) {
       if (err instanceof Failure && err.status === 401) {
@@ -258,6 +272,8 @@ export default function Planning({ project, csrf, expire }: Props) {
       {query.data && (
         <Review
           key={generation}
+          message={message}
+          setMessage={setMessage}
           data={query.data}
           busy={busy || query.isError}
           conflict={conflict}
@@ -270,12 +286,14 @@ export default function Planning({ project, csrf, expire }: Props) {
 }
 
 function Review({
+  message,
+  setMessage,
   data,
   busy,
   conflict,
   refresh,
   command,
-}: {
+}: Composer & {
   data: View;
   busy: boolean;
   conflict: boolean;
@@ -289,7 +307,6 @@ function Review({
     initial.revision !== data.revision;
   const view = stale ? initial : data;
   const { turns, revision, status, version, tickets, github } = view;
-  const [message, setMessage] = useState("");
   const [editing, edit] = useState<Ticket[] | null>(null);
   const [checked, confirm] = useState(false);
   const history = useRef<HTMLDivElement>(null);

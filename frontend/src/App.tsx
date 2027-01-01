@@ -161,6 +161,15 @@ function Login({
 
 export default function App() {
   const cache = useQueryClient();
+  const [drafts, setDrafts] = useState<Record<number, string>>({});
+  function clearDraft(id: number, sent?: string) {
+    setDrafts((previous) => {
+      if (sent !== undefined && previous[id] !== sent) return previous;
+      const next = { ...previous };
+      delete next[id];
+      return next;
+    });
+  }
   const [expired, setExpired] = useState(false);
   const [view, setView] = useState<"settings" | "plan" | "monitor">("settings");
   const [active, select] = useState<number | null>(null);
@@ -172,6 +181,7 @@ export default function App() {
   });
   function reset(expired: boolean) {
     cache.clear();
+    setDrafts({});
     select(null);
     setView("settings");
     setExpired(expired);
@@ -288,6 +298,11 @@ export default function App() {
               />
             ) : current && view === "plan" ? (
               <Planning
+                message={drafts[current.id] ?? ""}
+                setMessage={(text) =>
+                  setDrafts((previous) => ({ ...previous, [current.id]: text }))
+                }
+                sent={() => clearDraft(current.id, drafts[current.id])}
                 key={current.id}
                 project={current}
                 csrf={csrf}
@@ -300,6 +315,7 @@ export default function App() {
                 csrf={csrf}
                 expire={() => reset(true)}
                 deleted={(id) => {
+                  clearDraft(id);
                   cache.setQueryData<Schema["Project"][]>(["projects"], (old) =>
                     old?.filter((p) => p.id !== id),
                   );
