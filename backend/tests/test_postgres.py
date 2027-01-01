@@ -2391,6 +2391,11 @@ async def autorun_scenario(url: URL, root: Path, patch: pytest.MonkeyPatch) -> N
         await until("SELECT state='blocked' FROM ticket_runs WHERE project_id=8")
         await until("SELECT count(*)=1 FROM worker_summaries")
         await summary(db, 2)
+        from task_manager.adapters.postgres.monitor import snapshot as worker_snapshot
+
+        done = await worker_snapshot(db, 2)
+        assert done["run"] is None
+        assert [t["ticket_id"] for t in done["completion"]["tickets"]] == ["A", "B"]
         assert peak == 2 and len(merges) == 2 and len(remotes) == 2
         assert calls.count(("3A", "developer")) == 1 and len(calls) == 21
         assert (
@@ -2536,8 +2541,6 @@ async def autorun_scenario(url: URL, root: Path, patch: pytest.MonkeyPatch) -> N
                 seconds_limit=240,
                 resume=resume,
             )
-
-        from task_manager.adapters.postgres.monitor import snapshot as worker_snapshot
 
         assert "Worker limits" in (await worker_snapshot(db, 5))["idle_reason"]
         for blocked in (3, 6):

@@ -432,6 +432,20 @@ export interface components {
             /** Detail */
             detail?: string | null;
         };
+        /** Completion */
+        Completion: {
+            /** Revision */
+            revision: number;
+            /** Branch */
+            branch: string;
+            /**
+             * Finished At
+             * Format: date-time
+             */
+            finished_at: string;
+            /** Tickets */
+            tickets: components["schemas"]["FinishedTicket"][];
+        };
         /** Decision */
         Decision: {
             /** Feedback */
@@ -463,6 +477,17 @@ export interface components {
             decision: string;
             /** Guidance */
             guidance: string;
+        };
+        /** FinishedTicket */
+        FinishedTicket: {
+            /** Ticket Id */
+            ticket_id: string;
+            /** Description */
+            description: string;
+            /** Issue Number */
+            issue_number: number | null;
+            /** Pr Number */
+            pr_number: number | null;
         };
         /** Generation */
         Generation: {
@@ -520,6 +545,7 @@ export interface components {
         };
         /** Monitor */
         Monitor: {
+            completion?: components["schemas"]["Completion"] | null;
             /**
              * Needs Interface
              * @default false

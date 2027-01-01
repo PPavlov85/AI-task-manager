@@ -16,6 +16,7 @@ from task_manager.adapters.postgres.check_results import (
     check_results,
     previous_candidate,
 )
+from task_manager.adapters.postgres.completion import COMPLETION
 from task_manager.adapters.postgres.events import REASONS, STATES, summary
 from task_manager.adapters.postgres.execution import (
     MAX_CORRECTIONS,
@@ -107,7 +108,22 @@ class RunView(BaseModel):
     resumable: bool
 
 
+class FinishedTicket(BaseModel):
+    ticket_id: str
+    description: str
+    issue_number: int | None
+    pr_number: int | None
+
+
+class Completion(BaseModel):
+    revision: int
+    branch: str
+    finished_at: datetime
+    tickets: list[FinishedTicket]
+
+
 class Monitor(BaseModel):
+    completion: Completion | None = None
     needs_interface: bool = False
     start_revision: int | None = None
     idle_reason: str | None = None
@@ -203,6 +219,42 @@ async def snapshot(db: AsyncEngine, project: int) -> dict[str, Any]:
                 params,
             )
         ).one_or_none()
+        if not row or row.released_at is not None:
+            finished = (
+                await c.execute(
+                    text(
+                        COMPLETION
+                        + """
+                SELECT t.revision,p.target_branch,t.ticket_id,t.description,t.issue_number,
+                    m.pr_number,m.released_at
+                FROM current_plan t JOIN completed m USING(ticket_id,project_id)
+                JOIN projects p ON p.id=t.project_id
+                JOIN plan_revisions v ON (v.project_id,v.revision)=(t.project_id,t.revision)
+                JOIN publication_jobs j ON (j.project_id,j.revision)=(t.project_id,t.revision)
+                WHERE v.status='approved' AND j.state='done'
+                  AND (SELECT approved FROM approvals WHERE project_id=:p
+                       AND revision=t.revision AND run_id IS NULL ORDER BY id DESC LIMIT 1)
+                  AND NOT EXISTS (SELECT FROM changed)
+                  AND NOT EXISTS (SELECT FROM ticket_runs WHERE project_id=:p AND released_at IS NULL)
+                ORDER BY t.position
+            """
+                    ),
+                    params,
+                )
+            ).all()
+            if finished:
+                result["completion"] = {
+                    "revision": finished[0].revision,
+                    "branch": finished[0].target_branch,
+                    "finished_at": max(t.released_at for t in finished),
+                    "tickets": [
+                        FinishedTicket.model_validate(
+                            t, from_attributes=True
+                        ).model_dump()
+                        for t in finished
+                    ],
+                }
+                return result
         if (not row or row.released_at is not None) and await c.scalar(
             text("SELECT stopped='budget' FROM worker_limits WHERE project_id=:p"),
             params,

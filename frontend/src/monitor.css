@@ -58,3 +58,42 @@
   display: flex;
   margin-top: 10px;
 }
+.completionBanner,
+.monitor .finishedTickets li,
+.finishedLinks {
+  display: flex;
+  gap: 12px;
+}
+.completionBanner {
+  align-items: center;
+  padding: 20px;
+  border: 1px solid #b9e6d5;
+  border-radius: 14px;
+  color: #106349;
+  background: #edfbf5;
+  margin-bottom: 14px;
+}
+.monitor .completionBanner h2,
+.monitor .completionBanner p {
+  color: inherit;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.monitor .completionBanner p {
+  margin-top: 5px;
+}
+.completionBanner svg,
+.finishedTickets svg {
+  flex-shrink: 0;
+}
+.finishedTickets svg {
+  color: var(--purple);
+  margin-top: 3px;
+}
+.finishedLinks {
+  flex-wrap: wrap;
+  align-items: center;
+  font-size: 0.88rem;
+  margin-top: 8px;
+}
