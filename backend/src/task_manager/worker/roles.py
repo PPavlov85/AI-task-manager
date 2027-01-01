@@ -42,6 +42,11 @@ def edit_schema(paths: tuple[str, ...]) -> type[Contract]:
     return create_model("FileReplacements", __base__=Contract, **fields)
 
 
+class Direction(Contract):
+    decision: Literal["repair", "ask_owner"]
+    guidance: str = Field(min_length=1, max_length=1024, pattern=r"\S")
+
+
 class Assessment(Contract):
     candidate: str
     verdict: Literal["accept", "reject"]
@@ -99,7 +104,12 @@ async def generate(
         try:
             usage, output = await RoleGateway(
                 {context.model: model},
-                {"developer": edit_schema(paths), "qa": Assessment},
+                {
+                    "developer": edit_schema(paths),
+                    "qa": Assessment,
+                    "architect": Direction,
+                    "manager": Direction,
+                },
             ).generate(context)
         except UnexpectedModelBehavior:
             if cost is None or context.role != "developer":

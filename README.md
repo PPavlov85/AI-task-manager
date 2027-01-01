@@ -417,7 +417,7 @@ from a consistent snapshot on reconnect, on changes and every 15 seconds.
 Controls remain disabled while disconnected or refreshing. Pause and Cancel
 attempt retain the project slot. Cancellation fences future dispatch and stale
 results. It cannot undo external requests already sent. Reconcile outstanding
-work before choosing **Resolve and resume**. A second rejection stays blocked.
+work before choosing **Resolve and resume**. The initial implementation gets up to three automatic corrections. The Developer receives the latest failed check or QA feedback. After three failures the Architect, or an authorized Manager if no Architect is configured for execution, can direct one final repair or request an owner decision. When the reviewer asks a question, answer it in **Execution → Send feedback to Developer**. This authorizes the same single directed repair. Every call uses the project budget and every new commit needs checks and QA. Allow up to 11 model requests for the full path if every attempt reaches QA. The project limit applies across tickets.
 
 Check the full SHA, diff counts, checks and QA before using **Merge displayed
 head**. This records approval for that commit and requests merge when GitHub
@@ -518,8 +518,7 @@ In **Execution**, check the run, exact commit and evidence. **Record decision
 to keep on hold** leaves the project occupied. Use **Resolve and resume**
 only after reconciling outstanding effects. After restoring the original base
 and reviewed head, **Reverify restored commit** requires new checks and QA.
-It preserves prior evidence and the correction count. A second rejection
-remains blocked. Owner decisions include the prior version and are available
+It preserves prior evidence and the correction count. Runs blocked under the old one-correction rule stay on hold until the owner selects **Continue automatic corrections**. The first correction still counts. A rejected directed repair stays blocked. Owner decisions include the prior version and are available
 in the monitor and `recovery_log`. A stale page cannot authorize another run.
 
 With the worker stopped, run recovery commands from `backend`. Review the
@@ -599,7 +598,7 @@ The browser checks denied credentials, refusal, editing and approving a
 dependent plan, ordered publication, one QA correction and manual merge.
 It verifies the next ticket uses the confirmed merge as its base. Other
 projects exercise automatic merge with failing checks and missing strict
-protection, a second rejection, and spending exhaustion. The worker and
+protection, automatic escalation, and spending exhaustion. The worker and
 HTTP listener restart while a manual approval is pending. The app session
 survives the listener restart so Playwright can check the browser's event
 cursor, disabled stale controls and timeline count after reconnect.
@@ -643,7 +642,7 @@ authorizes those changes. The integration check covers `index.html` and
 `server.js` together. Python checks can cover up to three additional prerequisite
 Python files. Split unrelated changes into dependent tickets.
 
-If a correction makes no changes, **Execution** shows the previous commit and
+If a correction makes no changes, it counts toward the limit and the worker continues from the latest candidate. **Execution** shows the previous commit and
 check results separately. The Developer receives the failed check and safe
 diagnostics on correction. Older checks without recorded diagnostics show the
 expected contract. **Resolve and resume** retries with existing permissions.

@@ -105,7 +105,7 @@ async def advance(
             return
         if recover and r.state not in ("pr_pending", "confirming"):
             return
-        if r.state in ("developing", "verifying"):
+        if r.state in ("escalating", "developing", "verifying"):
             if not os.environ.get("OPENROUTER_API_KEY"):
                 raise PermissionError
             await candidate(
@@ -159,7 +159,13 @@ async def finish(db: AsyncEngine, p: int, reason: str | None) -> None:
         r = await Execution(db).get(run_id)
         if r:
             async with locked(
-                db, r, "developing", "verifying", "pr_pending", "awaiting_merge"
+                db,
+                r,
+                "escalating",
+                "developing",
+                "verifying",
+                "pr_pending",
+                "awaiting_merge",
             ) as conn:
                 if conn:
                     await move(conn, r, "paused", stopped or reason)
@@ -210,7 +216,7 @@ async def ready(db: AsyncEngine) -> list[int]:
             AND w.stopped IS NULL AND w.started IS NULL AND w.pending IS NULL AND p.github IS NOT NULL
             AND r.runner_token IS NULL AND NOT EXISTS (SELECT FROM jobs WHERE run_id=r.id AND state!='done')
             AND NOT EXISTS (SELECT FROM worker_summaries s WHERE s.project_id=p.id AND s.revision=v.revision)
-            AND (r.id IS NULL OR r.state IN ('developing','verifying','pr_pending','confirming')
+            AND (r.id IS NULL OR r.state IN ('escalating','developing','verifying','pr_pending','confirming')
                 OR (r.state='awaiting_merge' AND (r.approved_sha IS NOT NULL OR p.merge_mode='automatic')))
             ORDER BY w.served NULLS FIRST,w.project_id
         """)

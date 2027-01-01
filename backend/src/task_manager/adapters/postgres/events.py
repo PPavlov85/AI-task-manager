@@ -15,6 +15,7 @@ STATES = frozenset(
         "done",
         "ready",
         "developing",
+        "escalating",
         "verifying",
         "pr_pending",
         "awaiting_merge",
@@ -29,6 +30,8 @@ STATES = frozenset(
 REASONS = frozenset(
     [
         "correction_exhausted",
+        "needs_decision",
+        "review_unavailable",
         "drift",
         "infrastructure",
         "no_changes",

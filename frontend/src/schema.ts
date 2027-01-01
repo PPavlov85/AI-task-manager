@@ -434,11 +434,13 @@ export interface components {
         };
         /** Decision */
         Decision: {
+            /** Feedback */
+            feedback?: string | null;
             /**
              * Action
              * @enum {string}
              */
-            action: "pause" | "cancel" | "resolve" | "merge" | "hold" | "reverify";
+            action: "feedback" | "pause" | "cancel" | "resolve" | "merge" | "hold" | "reverify";
             /** Expected Version */
             expected_version: number;
             /** Head */
@@ -450,6 +452,17 @@ export interface components {
             expected_version: number;
             /** Tickets */
             tickets: components["schemas"]["Ticket"][];
+        };
+        /** Escalation */
+        Escalation: {
+            /** Owner Answer */
+            owner_answer?: string | null;
+            /** Role */
+            role: string;
+            /** Decision */
+            decision: string;
+            /** Guidance */
+            guidance: string;
         };
         /** Generation */
         Generation: {
@@ -660,6 +673,12 @@ export interface components {
         };
         /** RunView */
         RunView: {
+            escalation?: components["schemas"]["Escalation"] | null;
+            /**
+             * Remaining Corrections
+             * @default 0
+             */
+            remaining_corrections: number;
             /**
              * Developer Replied
              * @default false

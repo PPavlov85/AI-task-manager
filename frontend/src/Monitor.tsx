@@ -183,7 +183,7 @@ export default function Monitor({
       setBusy(false);
     }
   }
-  async function send(action: Action) {
+  async function send(action: Action, feedback?: string) {
     if (!r || !ready.current || pending.current) return;
     pending.current = true;
     setBusy(true);
@@ -198,6 +198,7 @@ export default function Monitor({
         },
         body: JSON.stringify({
           action,
+          feedback,
           head: r.head,
           expected_version: r.version,
         }),
@@ -207,7 +208,9 @@ export default function Monitor({
       else
         setNotice(
           e instanceof Failure && e.status === 409
-            ? "Run changed. Review the latest evidence."
+            ? action === "feedback"
+              ? "Feedback could not be applied. Remove any credentials and check the current decision."
+              : "Run changed. Review the latest evidence."
             : e instanceof Failure && e.status === 503
               ? "Check the server’s GitHub credential."
               : "Command outcome unknown. Verify the run before retrying.",
@@ -220,9 +223,13 @@ export default function Monitor({
   }
   const running =
     r?.active &&
-    ["developing", "verifying", "pr_pending", "awaiting_merge"].includes(
-      r.state,
-    );
+    [
+      "escalating",
+      "developing",
+      "verifying",
+      "pr_pending",
+      "awaiting_merge",
+    ].includes(r.state);
   return (
     <div className="planning monitor">
       <h1>Execution</h1>
@@ -239,6 +246,10 @@ export default function Monitor({
               <>
                 <small>
                   Revision {r.revision} · Attempt {r.attempt}
+                  {r.attempt > 1 &&
+                    (r.attempt === 5
+                      ? " · Directed repair"
+                      : " · Correction " + (r.attempt - 1) + " of 3")}
                 </small>
                 <h2>
                   {r.ticket} · {r.description}
@@ -247,6 +258,7 @@ export default function Monitor({
                 {r.role ??
                   (
                     {
+                      escalating: "Architect or Manager review",
                       developing: "developer",
                       verifying: "checks / QA",
                       awaiting_merge: "owner",
@@ -355,12 +367,50 @@ export default function Monitor({
                       : "Check worker connectivity, GitHub access, Docker and checkout permissions. Verify any external changes before resuming."}
                   </p>
                 )}
-                {r.reason === "correction_exhausted" && (
-                  <p role="alert">
-                    Second rejection. Owner review required. No further
-                    correction allowed.
+                {r.state === "escalating" && (
+                  <p>
+                    Three corrections did not pass. The worker is requesting a
+                    decision on the next step.
                   </p>
                 )}
+                {r.escalation && (
+                  <div>
+                    <h3>
+                      {r.escalation.role === "architect"
+                        ? "Architect"
+                        : "Manager"}{" "}
+                      ·{" "}
+                      {r.escalation.decision === "repair"
+                        ? "Directed repair"
+                        : "Owner input needed"}
+                    </h3>
+                    <p>{r.escalation.guidance}</p>
+                    {r.escalation.owner_answer && (
+                      <p>Your feedback · {r.escalation.owner_answer}</p>
+                    )}
+                  </div>
+                )}
+                {r.reason === "review_unavailable" && (
+                  <p role="alert">
+                    No approved Architect or Manager model is available for this
+                    run. Review the saved model permissions with the worker
+                    operator.
+                  </p>
+                )}
+                {r.reason === "correction_exhausted" &&
+                  (r.remaining_corrections > 0 ? (
+                    <p role="alert">
+                      This run stopped under the previous limit. Continue to
+                      send the latest failure to the Developer. Up to{" "}
+                      {r.remaining_corrections} corrections remain before
+                      automatic review. Model calls may incur charges.
+                    </p>
+                  ) : (
+                    <p role="alert">
+                      The directed repair did not pass. Review the latest checks
+                      and the decision above before changing the plan.
+                    </p>
+                  ))}
                 {r.expired && (
                   <p role="alert">
                     Evidence expired. Verify the current head and refresh checks
@@ -387,7 +437,13 @@ export default function Monitor({
                   </p>
                   <CheckResults checks={r.checks} />
                   {!r.checks.length && <p>No current checks</p>}
-                  <p>QA · {r.qa ?? "Pending"}</p>
+                  <p>
+                    QA ·{" "}
+                    {r.qa ??
+                      (r.checks.some((c) => c.outcome === "failed")
+                        ? "Skipped because checks failed"
+                        : "Pending")}
+                  </p>
                 </div>
                 {r.previous && (
                   <div
@@ -424,6 +480,39 @@ export default function Monitor({
                 )}
                 <fieldset disabled={!fresh || busy}>
                   {r.active &&
+                    r.state === "blocked" &&
+                    r.reason === "needs_decision" &&
+                    r.escalation?.decision === "ask_owner" && (
+                      <form
+                        key={r.id + "-" + r.version}
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          const feedback = String(
+                            new FormData(event.currentTarget).get("feedback") ??
+                              "",
+                          ).trim();
+                          if (feedback) void send("feedback", feedback);
+                        }}
+                      >
+                        <label>
+                          Instructions for the Developer
+                          <textarea name="feedback" maxLength={1024} required />
+                        </label>
+                        <p>
+                          This authorizes one final repair within the current
+                          file permissions. Model charges may apply. Leave out
+                          credentials.
+                        </p>
+                        <button
+                          className="primary"
+                          type="submit"
+                          disabled={r.recovery_hold}
+                        >
+                          Send feedback to Developer
+                        </button>
+                      </form>
+                    )}
+                  {r.active &&
                     (r.state === "paused" || r.state === "blocked") && (
                       <button onClick={() => send("hold")}>
                         Record decision to keep on hold
@@ -454,6 +543,20 @@ export default function Monitor({
                       </button>
                     </>
                   )}
+                  {r.active &&
+                    r.state === "blocked" &&
+                    r.reason === "correction_exhausted" &&
+                    r.remaining_corrections > 0 &&
+                    r.head &&
+                    !r.pr && (
+                      <button
+                        className="primary"
+                        disabled={r.recovery_hold}
+                        onClick={() => send("resolve")}
+                      >
+                        Continue automatic corrections
+                      </button>
+                    )}
                   {r.active && r.resumable && r.reason !== "budget" && (
                     <>
                       <p>

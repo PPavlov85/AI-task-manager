@@ -70,8 +70,11 @@ Store prompts and tool policies in version control. Snapshot their versions and 
 | READY | Approved revision, dependencies merged, project slot claimed | DEVELOPING |
 | DEVELOPING | Worker freezes candidate commit and records its SHA | VERIFYING |
 | VERIFYING | Required checks pass and QA accepts the same candidate | PR_PENDING |
-| VERIFYING | Code fails checks or QA rejects, no correction used | DEVELOPING |
-| VERIFYING | Code fails checks or QA rejects after one correction | BLOCKED |
+| VERIFYING | Code fails checks or QA rejects with corrections remaining | DEVELOPING |
+| VERIFYING | Third automatic correction fails | ESCALATING |
+| ESCALATING | Architect or Manager directs one final in-scope repair | DEVELOPING |
+| ESCALATING | Owner input needed or no reviewer authorized | BLOCKED |
+| VERIFYING | Directed repair fails | BLOCKED |
 | PR_PENDING | PR created or matched to the same head and base | AWAITING_MERGE |
 | AWAITING_MERGE | Merge authorized, exact candidate still valid, required checks green | CONFIRMING |
 | AWAITING_MERGE | Head or base changed before merge, previous approval cleared | BLOCKED |
@@ -79,7 +82,7 @@ Store prompts and tool policies in version control. Snapshot their versions and 
 
 **Merge policy.** Manual by default. Record explicit approval against the reviewed head SHA. Automatic mode requires project opt-in and enforced repository checks, including an up-to-date branch. Recheck the target and pass the expected head SHA to GitHub. Changed head or base invalidates old evidence and approval. After resolving drift, return the refreshed candidate to VERIFYING with its correction count preserved. A change that needs new code must respect the same correction limit. An unexpected external merge or closed PR requires reconciliation. Never release the next ticket based on an HTTP success code alone.
 
-**Failure policy.** One correction means at most two Developer attempts per ticket. A missing dependency, provider outage or lost connection is an infrastructure failure. Pause or retry safe reads with bounded backoff. For an unknown write outcome, check GitHub for the existing Issue, PR or merge before retrying. An uncertain model call may already have incurred cost. Stop for reconciliation if the outcome cannot be established.
+**Failure policy.** Connected runs allow the initial implementation and three automatic corrections. The Developer receives specific failed check details or QA feedback. An unchanged correction consumes its slot. After the third failure, the worker sends the ticket and screened evidence to the authorized Architect, falling back to an authorized Manager when the Architect is unavailable in the saved policy. The reviewer can request an owner decision or direct a single final implementation within the approved scope. Every new commit must pass independent checks and QA. This handoff cannot restart the correction cycle. A missing dependency, provider outage or lost connection is an infrastructure failure. Pause or retry safe reads with bounded backoff. For an unknown write outcome, check GitHub for the existing Issue, PR or merge before retrying. An uncertain model call may already have incurred cost. Stop for reconciliation if the outcome cannot be established.
 
 **Concurrency.** Keep one durable active ticket per project, even across worker restarts. A project can run alongside another project within a configurable host limit. Reject duplicate registration of the same repository in Stage 1.
 

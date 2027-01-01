@@ -984,7 +984,35 @@ async def workflow_scenario(url: URL) -> None:
         assert fix.corrections == 1 and fix.head is None
         retry = require(await store.freeze(fix, base), "verifying")
         await evidence(db, retry)
-        blocked = require(await store.verify(retry, base, "reject"), "blocked")
+        # A run blocked by the old one-correction policy requires owner opt-in.
+        from task_manager.adapters.postgres.monitor import Decision, act
+
+        async with db.begin() as c:
+            await c.execute(
+                text("""UPDATE ticket_runs SET state='blocked',reason='correction_exhausted',
+            workflow_version=workflow_version+1 WHERE id=:id"""),
+                vars(retry),
+            )
+        legacy = require(await store.get(retry.id), "blocked")
+        decision = Decision(
+            action="resolve", expected_version=legacy.version, head=legacy.head
+        )
+        for _ in range(2):
+            await act(db, legacy.project, legacy.id, "upgrade", decision)
+        second = require(await store.get(retry.id), "developing")
+        assert second.corrections == 2
+        retry = require(await store.freeze(second, head), "verifying")
+        await evidence(db, retry, "failed")
+        third = require(await store.verify(retry, head), "developing")
+        assert third.corrections == 3
+        retry = require(await store.freeze(third, base), "verifying")
+        await evidence(db, retry)
+        escalation = require(await store.verify(retry, base, "reject"), "escalating")
+        from task_manager.worker.candidate import escalate
+
+        await escalate(db, escalation)
+        blocked = require(await store.get(escalation.id), "blocked")
+        assert blocked.reason == "review_unavailable"
         await db.dispose()
         store = Execution(db)
         assert await store.get(blocked.id) == blocked
@@ -2217,8 +2245,22 @@ async def autorun_scenario(url: URL, root: Path, patch: pytest.MonkeyPatch) -> N
 
     async def model(ctx: Context) -> tuple[Usage, Contract]:
         data = json.loads(ctx.payload)
+        if ctx.role == "architect":
+            from task_manager.worker.roles import Direction
+
+            assert len(data["attempts"]) == 4 and data["latest_qa"] == "reviewed"
+            calls.append((data["ticket"]["description"], ctx.role))
+            return Usage(
+                ctx.role, "script", 1, 1, Decimal(".001"), 1, 0, None
+            ), Direction(decision="repair", guidance="Use a different approach")
         name = json.loads(data["ticket"])["description"]
         calls.append((name, ctx.role))
+        if (
+            name == "8A"
+            and ctx.role == "developer"
+            and calls.count((name, ctx.role)) == 5
+        ):
+            assert "Use a different approach" in data["workspace"]["feedback"]
         if name == "5A":
             retries.append(ctx.instructions)
         if name == "3A":
@@ -2326,6 +2368,8 @@ async def autorun_scenario(url: URL, root: Path, patch: pytest.MonkeyPatch) -> N
               'automatic',jsonb_build_object('owner','octo','repository',i::text,'owner_type','user','project_number',3),10 FROM generate_series(1,8) i;
               INSERT INTO worker_limits(project_id,request_limit,tool_limit,seconds_limit)
                 SELECT id,CASE WHEN id=1 THEN 2 ELSE 10 END,40,120 FROM projects;
+              UPDATE projects SET models=models||'{"architect":"script"}'::jsonb WHERE id=8;
+              UPDATE worker_limits SET request_limit=12,tool_limit=80 WHERE project_id=8;
               UPDATE worker_limits SET tool_limit=1 WHERE project_id=4;
               UPDATE worker_limits SET elapsed=seconds_limit WHERE project_id=5;
               UPDATE projects SET spending_cents=1 WHERE id=6;
@@ -2348,7 +2392,11 @@ async def autorun_scenario(url: URL, root: Path, patch: pytest.MonkeyPatch) -> N
         await until("SELECT count(*)=1 FROM worker_summaries")
         await summary(db, 2)
         assert peak == 2 and len(merges) == 2 and len(remotes) == 2
-        assert calls.count(("3A", "developer")) == 1 and len(calls) == 14
+        assert calls.count(("3A", "developer")) == 1 and len(calls) == 21
+        assert (
+            calls.count(("8A", "architect")) == 1
+            and calls.count(("8A", "developer")) == 5
+        )
         async with db.connect() as c:
             assert (
                 await c.scalar(
@@ -2383,7 +2431,7 @@ async def autorun_scenario(url: URL, root: Path, patch: pytest.MonkeyPatch) -> N
             )
             assert await c.scalar(
                 text(
-                    "SELECT corrections=1 AND reason='correction_exhausted' FROM ticket_runs WHERE project_id=8"
+                    "SELECT corrections=4 AND reason='correction_exhausted' AND escalation->>'decision'='repair' FROM ticket_runs WHERE project_id=8"
                 )
             )
             pending = await c.scalar(
@@ -2945,10 +2993,22 @@ async def dependency_correction(
         patch.setattr(candidate, "checkout", clone)
         patch.setattr(candidate, "generate", scripted)
         run = require(await store.claim(1, base), "developing")
-        for state in ("verifying", "developing", "paused"):
+        for state in ("verifying", "developing", "developing"):
             await candidate.candidate(db, run, root, "fixture", SecretStr("fake"), 10)
             run = require(await store.get(run.id), state)
-        assert run.reason == "no_changes" and run.corrections == 1
+        assert run.corrections == 2 and run.head is None
+        # Simulate the prior release's unchanged pause for the redesign compatibility test.
+        async with db.begin() as c:
+            await c.execute(
+                text("DELETE FROM attempts WHERE run_id=:id AND attempt=3"), vars(run)
+            )
+            await c.execute(
+                text(
+                    "UPDATE ticket_runs SET corrections=1,state='paused',reason='no_changes',resume_state='developing' WHERE id=:id"
+                ),
+                vars(run),
+            )
+        run = require(await store.get(run.id), "paused")
         view = (await snapshot(db, 1))["run"]
         assert view["head"] is None and not view["checks"] and view["qa"] is None
         previous = view["previous"]

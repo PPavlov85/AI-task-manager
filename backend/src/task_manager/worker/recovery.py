@@ -81,7 +81,7 @@ async def recover_local(db: AsyncEngine, root: Path, p: int) -> bool:
         row = (
             await c.execute(
                 text("""SELECT r.id,checkout_path,feature_branch,checkout_marker,runner_token,
-            (SELECT candidate_sha FROM attempts WHERE run_id=r.id AND attempt=1) AS prior
+            (SELECT candidate_sha FROM attempts WHERE run_id=r.id AND candidate_sha IS NOT NULL ORDER BY attempt DESC LIMIT 1) AS prior
             FROM ticket_runs r WHERE project_id=:p AND released_at IS NULL AND target_branch IS NOT NULL"""),
                 {"p": p},
             )
@@ -121,7 +121,13 @@ async def recover_local(db: AsyncEngine, root: Path, p: int) -> bool:
         subprocess.SubprocessError,
     ):
         async with locked(
-            db, r, "developing", "verifying", "pr_pending", "awaiting_merge"
+            db,
+            r,
+            "escalating",
+            "developing",
+            "verifying",
+            "pr_pending",
+            "awaiting_merge",
         ) as conn:
             if conn:
                 await move(conn, r, "paused", "checkout")

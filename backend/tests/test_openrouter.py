@@ -213,7 +213,7 @@ def test_key_in_prompt() -> None:
 
 
 @pytest.mark.parametrize("price", [0, 0.012, None])
-@pytest.mark.parametrize("case", ["single", "pair", "missing"])
+@pytest.mark.parametrize("case", ["single", "pair", "missing", "architect", "manager"])
 def test_worker_inference(
     monkeypatch: pytest.MonkeyPatch, price: float | None, case: str
 ) -> None:
@@ -222,7 +222,13 @@ def test_worker_inference(
     from pydantic_ai.exceptions import UnexpectedModelBehavior
 
     from task_manager.application.context import Context
-    from task_manager.worker.roles import Edit, InvalidEdit, Replacement, generate
+    from task_manager.worker.roles import (
+        Direction,
+        Edit,
+        InvalidEdit,
+        Replacement,
+        generate,
+    )
 
     monkeypatch.setenv("OPENROUTER_API_KEY", KEY.get_secret_value())
     calls = []
@@ -236,7 +242,13 @@ def test_worker_inference(
         assert data["provider"]["require_parameters"] is True
         assert len(data["tools"]) == 1
         args = {"path": "a.py", "replacement": "a=1"}
-        if case != "single":
+        if case in ("architect", "manager"):
+            assert set(data["tools"][0]["function"]["parameters"]["required"]) == {
+                "decision",
+                "guidance",
+            }
+            args = {"decision": "repair", "guidance": "Read the approved HTML file."}
+        elif case != "single":
             schema = data["tools"][0]["function"]["parameters"]
             assert set(schema["required"]) == {"file_1", "file_2"}
             assert set(schema["properties"]) == {"file_1", "file_2"}
@@ -280,10 +292,17 @@ def test_worker_inference(
             },
         )
 
-    paths = () if case == "single" else ("index.html", "server.js")
+    role: Role = (
+        "architect"
+        if case == "architect"
+        else "manager"
+        if case == "manager"
+        else "developer"
+    )
+    paths = ("index.html", "server.js") if case in ("pair", "missing") else ()
     with models.override_allow_model_requests(True):
         call = generate(
-            Context("developer", IDS["developer"], "edit", "{}", (), "p", "v", paths),
+            Context(role, IDS[role], "edit", "{}", (), "p", "v", paths),
             transport=http.MockTransport(respond),
         )
         if case == "missing" and price is None:
@@ -293,7 +312,11 @@ def test_worker_inference(
             return
         usage, answer = asyncio.run(call)
     assert calls == ["/api/v1/chat/completions"]
-    if case == "missing":
+    if case in ("architect", "manager"):
+        assert answer == Direction(
+            decision="repair", guidance="Read the approved HTML file."
+        )
+    elif case == "missing":
         assert isinstance(answer, InvalidEdit)
     elif case == "pair":
         assert answer == Edit(
