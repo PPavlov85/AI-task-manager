@@ -15,7 +15,7 @@ export default function WorkerLimits(props: Props) {
   const path = "projects/" + props.project + "/worker-limits";
   const query = useQuery({
     queryKey: ["worker-limits", props.project],
-    queryFn: () => api<Usage | null>(path),
+    queryFn: ({ signal }) => api<Usage | null>(path, { signal }),
     retry: false,
     refetchOnWindowFocus: false,
     refetchInterval: (q) => (q.state.data?.busy ? 4000 : false),
@@ -26,8 +26,25 @@ export default function WorkerLimits(props: Props) {
   const [error, setError] = useState("");
   const data = query.data;
 
+  async function refreshUsage() {
+    setError("");
+    setNotice("");
+    const result = await query.refetch();
+    if (result.isError) {
+      if (result.error instanceof Failure && result.error.status === 401)
+        props.expire();
+      return;
+    }
+    const unchanged = data?.version === result.data?.version;
+    setNotice(
+      unchanged
+        ? "Usage refreshed. No changes."
+        : "Usage refreshed. Latest worker limits and counters loaded.",
+    );
+  }
+
   async function save(form: HTMLFormElement, resume: boolean) {
-    if (!data || saving || !form.reportValidity()) return;
+    if (!data || saving || query.isFetching || !form.reportValidity()) return;
     const values = new FormData(form);
     const command: Schema["Change"] = {
       version: data.version,
@@ -150,7 +167,7 @@ export default function WorkerLimits(props: Props) {
           )}
           <div className="limitActions">
             <button
-              disabled={saving || data.busy}
+              disabled={saving || query.isFetching || data.busy}
               className={data.budget_stop ? "" : "primary"}
             >
               Save limits
@@ -161,6 +178,7 @@ export default function WorkerLimits(props: Props) {
                 type="button"
                 disabled={
                   saving ||
+                  query.isFetching ||
                   data.busy ||
                   !data.spending_available ||
                   !data.revision
@@ -180,14 +198,10 @@ export default function WorkerLimits(props: Props) {
         className="refreshLimits"
         type="button"
         disabled={saving || query.isFetching}
-        onClick={() => {
-          setError("");
-          setNotice("");
-          void query.refetch();
-        }}
+        onClick={() => void refreshUsage()}
       >
         <RefreshCw />
-        Refresh usage
+        {query.isFetching ? "Refreshing usage…" : "Refresh usage"}
       </button>
     </section>
   );

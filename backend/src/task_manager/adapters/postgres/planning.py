@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from task_manager.adapters.github.ticket_updates import sync_issues
 from task_manager.adapters.postgres.architecture import approve_design, guard_draft
+from task_manager.adapters.postgres.completion import COMPLETION
 from task_manager.adapters.postgres.events import record
 from task_manager.adapters.postgres.projects import Conflict, remember, replay
 from task_manager.application.architecture import Architecture
@@ -36,8 +37,21 @@ async def workspace(db: AsyncEngine, project: int) -> dict[str, Any]:
         row = (
             (
                 await conn.execute(
-                    text("""
-            SELECT p.version,p.github,p.board_id,p.repository_id,p.models,p.target_branch,r.architecture,
+                    text(
+                        COMPLETION
+                        + """
+            SELECT NOT EXISTS(SELECT FROM changed) AND NOT EXISTS(
+                       SELECT FROM ticket_runs WHERE project_id=p.id AND released_at IS NULL
+                   ) AS all_merged,
+                   EXISTS(SELECT FROM ticket_runs WHERE project_id=p.id AND released_at IS NULL
+                     AND (state!='paused' OR reason IS DISTINCT FROM 'no_changes'
+                       OR runner_token IS NOT NULL OR pr_number IS NOT NULL OR corrections>1))
+                   OR EXISTS(SELECT FROM worker_limits WHERE project_id=p.id AND
+                     (pending IS NOT NULL OR started IS NOT NULL OR stopped IS NOT NULL AND stopped!='awaiting_start'))
+                     AS design_blocked,
+                   EXISTS(SELECT FROM ticket_runs WHERE project_id=p.id AND released_at IS NULL AND corrections>0)
+                     AS redesign_only,
+                   p.version,p.github,p.board_id,p.repository_id,p.models,p.target_branch,r.architecture,
                    (SELECT stopped='ticket_review' FROM worker_limits WHERE project_id=p.id) review_pending,
                    p.role_policy->'files' AS files,
                    (p.role_policy ? 'calculator_options') AS needs_interface,coalesce(m.turns,'[]') turns,
@@ -58,9 +72,10 @@ async def workspace(db: AsyncEngine, project: int) -> dict[str, Any]:
             LEFT JOIN plan_revisions r ON r.project_id=p.id AND r.revision=(
                 SELECT max(revision) FROM plan_revisions WHERE project_id=p.id)
             LEFT JOIN publication_jobs j ON j.project_id=p.id AND j.revision=r.revision
-            WHERE p.id=:project
-        """),
-                    {"project": project},
+            WHERE p.id=:p
+        """
+                    ),
+                    {"p": project},
                 )
             )
             .mappings()
@@ -74,12 +89,15 @@ async def workspace(db: AsyncEngine, project: int) -> dict[str, Any]:
             for ticket in result["tickets"]
         }
         result["turns"] = turns(row["turns"])
-        result["ready"] = bool(
+        published = bool(
             row["approved"]
             and row["status"] == "approved"
             and row["publication"] == "done"
             and row["tickets"]
-            and all(ticket["published"] for ticket in row["tickets"])
+        )
+        result["complete"] = result.pop("all_merged") and published
+        result["ready"] = published and all(
+            ticket["published"] for ticket in row["tickets"]
         )
         if result["review_pending"] and result["ready"]:
             result["updates"] = interface_updates(result)

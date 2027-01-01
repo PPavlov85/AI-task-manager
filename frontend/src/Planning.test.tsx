@@ -28,6 +28,9 @@ const project: Schema["Project"] = {
   github,
 };
 const draft: Schema["PlanningView"] = {
+  complete: false,
+  design_blocked: false,
+  redesign_only: false,
   discussion: false,
   needs_interface: false,
   github,
@@ -105,6 +108,7 @@ it("recovers from a failed read and sends the first message by keyboard", async 
 it("locks stale controls on a conflict and reloads the new revision", async () => {
   const { state, user } = open();
   await user.click(await screen.findByText("Edit tickets"));
+  expect(screen.getByText("Save new revision")).toBeDisabled();
   await user.type(screen.getByLabelText("Description for T1"), " numbers");
   state.code = 409;
   await user.click(screen.getByText("Save new revision"));
@@ -314,4 +318,37 @@ it("distinguishes additional file changes from read-only dependency context", as
   expect(await screen.findByText("Also edit")).toHaveTextContent("server.py");
   expect(screen.getByText(/Read only/)).toHaveTextContent("types.py");
   expect(screen.getByText("Approve entire revision 1")).toBeDisabled();
+});
+it("locks completed work and allows new requirements after discussion", async () => {
+  const view = {
+    ...draft,
+    discussion: true,
+    status: "approved",
+    ready: true,
+    complete: true,
+    publication: "done",
+    tickets: draft.tickets.map((t) => ({ ...t, published: true })),
+    turns: [{ owner: "Execution update", manager: "Finished" }],
+  };
+  const { client, user } = open(view);
+  expect(await screen.findByText("Design remaining tickets")).toBeDisabled();
+  expect(screen.getByText("Generate plan from conversation")).toBeDisabled();
+  expect(screen.getByText("Edit tickets")).toBeDisabled();
+  await user.type(screen.getByLabelText("Message Manager"), "Add subtraction");
+  expect(screen.getByText("Discuss with Manager")).toBeEnabled();
+  await user.clear(screen.getByLabelText("Message Manager"));
+  client.setQueryData(["planning", 1], {
+    ...view,
+    turns: [...view.turns, { owner: "Add subtraction", manager: "OK" }],
+  });
+  await screen.findByText("OK");
+  expect(screen.getByText("Generate plan from conversation")).toBeEnabled();
+  expect(screen.getByText("Design remaining tickets")).toBeDisabled();
+});
+it("blocks generation during execution while keeping discussion available", async () => {
+  open({ ...draft, discussion: true, design_blocked: true });
+  expect(
+    await screen.findByText("Generate plan from conversation"),
+  ).toBeDisabled();
+  expect(screen.getByLabelText("Message Manager")).toBeEnabled();
 });
