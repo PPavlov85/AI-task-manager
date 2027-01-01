@@ -1453,7 +1453,7 @@ async def publication_scenario(url: URL, cut: str) -> None:
 
             from task_manager.adapters.postgres.discussion import discuss
             from task_manager.application.context import Usage
-            from task_manager.application.planning import Message, Version
+            from task_manager.application.planning import Generation, Message
 
             async with db.begin() as c:
                 await c.execute(
@@ -1545,7 +1545,9 @@ async def publication_scenario(url: URL, cut: str) -> None:
                     db,
                     1,
                     "generate",
-                    Version(expected_version=after["version"]),
+                    Generation(
+                        expected_version=after["version"], revise_requirements=True
+                    ),
                     generate,
                 )
             generated = await workspace(db, 1)
@@ -2720,7 +2722,7 @@ async def architect_handoff(
     from task_manager.adapters.postgres.monitor import snapshot, start_plan
     from task_manager.adapters.postgres.planning import command as plan_command
     from task_manager.application.context import Usage
-    from task_manager.application.planning import DiscussionDenied, Generation, Version
+    from task_manager.application.planning import Generation, Version
 
     manifest = check_id in ("node.manifest", "web.install")
     db = engine(url)
@@ -2764,10 +2766,15 @@ async def architect_handoff(
         assert view["revision"] == 1 and "Use Node?" in view["turns"][-1]["manager"]
         assert require(await Execution(db).get(2), "paused")
         answer = {"tickets": []}
-        with pytest.raises(DiscussionDenied, match="plan_invalid"):
-            await discuss(
-                db, 1, "invalid", Version(expected_version=view["version"]), generate
-            )
+        request_invalid = Version(expected_version=view["version"])
+        for _ in range(2):
+            await discuss(db, 1, "invalid", request_invalid, generate)
+        view = await workspace(db, 1)
+        assert view["revision"] == 1 and view["status"] == "approved"
+        assert "Planning review" in view["turns"][-1]["manager"]
+        assert "architecture" in view["turns"][-1]["manager"]
+        assert len(view["turns"]) == 3
+        assert require(await Execution(db).get(2), "paused")
         answer = {
             "architecture": {
                 "summary": "Node",
@@ -2783,6 +2790,50 @@ async def architect_handoff(
         }
         if manifest:
             answer["architecture"]["work"]["T2"]["packages"] = ["react@19.3.1"]
+        answer["tickets"] = [
+            {
+                "ticket_id": "T2",
+                "description": "Replace the approved API",
+                "dependencies": ["T1", "T1"],
+                "acceptance_criteria": ["subtract"],
+            }
+        ]
+        await discuss(
+            db,
+            1,
+            "changed business",
+            Generation(expected_version=view["version"]),
+            generate,
+        )
+        view = await workspace(db, 1)
+        assert (
+            view["revision"] == 1
+            and "acceptance criteria for T2" in view["turns"][-1]["manager"]
+        )
+        assert require(await Execution(db).get(2), "paused")
+        from task_manager.application.planning import Message
+
+        async def manager(project: int, payload: str) -> tuple[str, Usage]:
+            assert (
+                "acceptance criteria for T2"
+                in json.loads(payload)["history"][-1]["manager"]
+            )
+            return "We will keep addition.", Usage(
+                "manager", "mock/manager", 1, 1, Decimal(".001"), 1, 0, None
+            )
+
+        await discuss(
+            db,
+            1,
+            "clarify",
+            Message(message="Keep the sum", expected_version=view["version"]),
+            manager,
+        )
+        view = await workspace(db, 1)
+        assert (
+            view["revision"] == 1
+            and view["turns"][-1]["manager"] == "We will keep addition."
+        )
         answer["tickets"] = [{"description": "ignore model rewrite"}]
         answer["architecture"]["work"]["T1"] = {"ignored": True}
         for _ in range(2):
@@ -2806,7 +2857,7 @@ async def architect_handoff(
                 await c.scalar(
                     text("select count(*) from provider_usage where role='architect'")
                 )
-                == 3
+                == 4
             )
             assert await c.scalar(
                 text("select role_policy->'files' from projects")
@@ -3077,14 +3128,16 @@ async def dependency_correction(
                 "task_manager.adapters.postgres.discussion.integration_repair",
                 lambda *_: None,
             )
-            with pytest.raises(DiscussionDenied, match="architect_unchanged_scope"):
-                await discuss(
-                    db,
-                    1,
-                    "no new permissions",
-                    Generation(expected_version=version, keep_tickets=True),
-                    architect,
-                )
+            await discuss(
+                db,
+                1,
+                "no new permissions",
+                Generation(expected_version=version, keep_tickets=True),
+                architect,
+            )
+        review = await workspace(db, 1)
+        version = review["version"]
+        assert "failed check" in review["turns"][-1]["manager"]
         assert require(await store.get(run.id), "paused")
 
         async def offline(project: int, payload: str) -> tuple[str, Usage]:

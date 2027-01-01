@@ -42,11 +42,27 @@ async def completed_files(c: AsyncConnection, project: int) -> dict[str, str]:
     return {r.ticket_id: r.path for r in rows if r.path and permitted(r.path)}
 
 
+class DesignConflict(ValueError):
+    """Only controller-authored guidance may be relayed to chat."""
+
+
 def validate_proposal(
     data: dict[str, Any], view: dict[str, Any]
 ) -> tuple[Architecture, Edit]:
     result = Proposal.model_validate(data)
     done = set(view["completed"])
+    # The controller restores completed tickets. Ignore redundant copies,
+    # including any model-supplied changes to their requirements.
+    result.tickets = [t for t in result.tickets if t.ticket_id not in done]
+    for key in done:
+        result.architecture.work.pop(key, None)
+    if not result.tickets:
+        raise DesignConflict(
+            "The proposal only covers completed work. What new behavior should the next ticket deliver?"
+        )
+    for ticket in result.tickets:
+        ticket.dependencies = list(dict.fromkeys(ticket.dependencies))
+
     kept = [
         Ticket(
             ticket_id=t["ticket_id"],
@@ -58,11 +74,35 @@ def validate_proposal(
         if t["ticket_id"] in done
     ]
     work = result.architecture.work
-    if set(work) != {t.ticket_id for t in result.tickets} or done.intersection(work):
-        raise ValueError
+    if set(work) != {t.ticket_id for t in result.tickets}:
+        raise DesignConflict(
+            "The ticket list and file assignments do not match. Should we split the work into one ticket per primary file?"
+        )
     tickets = sorted(
         kept + result.tickets, key=lambda t: int(t.ticket_id.removeprefix("T"))
     )
+    # Resolve unambiguous read prerequisites before presenting a new
+    # draft. Never infer write access or alter fixed ticket dependencies.
+    if not view.get("keep_tickets"):
+        sources: dict[str, list[str]] = {}
+        for ticket in tickets:
+            if ticket.ticket_id in done:
+                continue
+            task = work[ticket.ticket_id]
+            reads = list(task.read_files)
+            if task.check == "web.build":
+                reads.append("package.json")
+            for path in reads:
+                candidates = sources.get(path, [])
+                if len(candidates) != 1 or candidates[0] in ticket.dependencies:
+                    continue
+                if (
+                    path == "package.json"
+                    and work[candidates[0]].check != "web.install"
+                ):
+                    continue
+                ticket.dependencies.append(candidates[0])
+            sources.setdefault(task.path, []).append(ticket.ticket_id)
     plan = Edit(expected_version=view["version"], tickets=tickets)
     available = set(view["files"] or [])
     earlier: set[str] = set()
@@ -70,7 +110,9 @@ def validate_proposal(
     primary = dict(view.get("completed_files", {}))
     for i, t in enumerate(tickets, 1):
         if t.ticket_id != f"T{i}" or not set(t.dependencies) <= earlier:
-            raise ValueError
+            raise DesignConflict(
+                "The tickets need consecutive IDs in dependency order. Can we keep the requirements and order the prerequisites first?"
+            )
         earlier.add(t.ticket_id)
         if t.ticket_id in done:
             continue
@@ -84,7 +126,9 @@ def validate_proposal(
             or not set(spec.edit_files + spec.read_files) <= dependencies
             or not all(permitted(path) for path in dependencies)
         ):
-            raise ValueError
+            raise DesignConflict(
+                f"{t.ticket_id} needs a file outside its permitted dependencies. Can we add a prerequisite for the file or split this ticket?"
+            )
         primary[t.ticket_id] = spec.path
         if spec.check == "web.build":
             if "package.json" not in dependencies:
@@ -120,7 +164,9 @@ def validate_proposal(
                 other.startswith(spec.path + "/") or spec.path.startswith(other + "/")
                 for other in available
             ):
-                raise ValueError
+                raise DesignConflict(
+                    f"{t.ticket_id} conflicts with another file creation. Should it edit the earlier file instead?"
+                )
             creators[spec.path] = t.ticket_id
             available.add(spec.path)
         elif (
@@ -128,12 +174,16 @@ def validate_proposal(
             or spec.path in creators
             and creators[spec.path] not in t.dependencies
         ):
-            raise ValueError
+            raise DesignConflict(
+                f"{t.ticket_id} edits a file without an existing source or creator prerequisite. Should the plan create it first?"
+            )
         if spec.check == "calculator.integration" and (
             "server.js" not in available
             or ("server.js" in creators and creators["server.js"] not in t.dependencies)
         ):
-            raise ValueError
+            raise DesignConflict(
+                f"{t.ticket_id} needs the server as a prerequisite. Can we implement the server before integration?"
+            )
     return result.architecture, plan
 
 

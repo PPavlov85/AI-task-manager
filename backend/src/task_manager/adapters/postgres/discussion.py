@@ -14,6 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from task_manager.adapters.postgres.architecture import (
+    DesignConflict,
     completed,
     completed_files,
     guard_draft,
@@ -193,6 +194,9 @@ async def discuss(
             "target_branch": view["target_branch"],
             "repository_id": view["repository_id"],
             "generate_plan": generate,
+            "revise_requirements": isinstance(body, Generation)
+            and body.revise_requirements
+            and not body.keep_tickets,
             "keep_tickets": view.get("keep_tickets", False),
             "pending_question": "Choose calculator interface using the chat buttons: browser (HTML, CSS, JS) or desktop (Python Tkinter)."
             if view.get("needs_interface")
@@ -308,6 +312,70 @@ async def recover(db: AsyncEngine, project: int) -> None:
             raise Conflict
 
 
+def field_question(exc: ValidationError) -> str:
+    # Never echo an arbitrary model-supplied key, input, or exception message.
+    err = exc.errors(include_input=False, include_context=False)[0]
+    loc = err["loc"]
+    fields = {
+        "tickets",
+        "summary",
+        "instructions",
+        "description",
+        "dependencies",
+        "acceptance_criteria",
+        "work",
+        "architecture",
+        "check",
+        "operation",
+        "path",
+        "read_files",
+        "edit_files",
+        "packages",
+        "question",
+        "ticket_id",
+    }
+    field = next(
+        (str(k).replace("_", " ") for k in reversed(loc) if k in fields), "proposal"
+    )
+    ticket = next(
+        (k for k in loc if isinstance(k, str) and re.fullmatch(r"T[1-9][0-9]{0,3}", k)),
+        None,
+    )
+    where = f" for {ticket}" if ticket else ""
+    if err["type"] == "missing":
+        return f"The {field}{where} is missing. Can we keep the agreed behavior and complete that part of the design?"
+    if err["type"] in ("string_too_long", "too_long"):
+        return f"The {field}{where} exceeds the supported size. Can we split the work or shorten the technical details?"
+    if field in (
+        "path",
+        "operation",
+        "check",
+        "work",
+        "packages",
+        "edit files",
+        "read files",
+    ):
+        return f"The proposed {field}{where} is incompatible with the isolated worker. Can we use a supported file, dependency or check while preserving the requested behavior?"
+    return f"The {field}{where} could not be validated. Can we keep the same requirements and rebuild the ticket list in dependency order?"
+
+
+def changed_requirement(plan: Edit, view: dict[str, Any]) -> str | None:
+    proposed = {t.ticket_id: t for t in plan.tickets}
+    for previous in view["tickets"]:
+        key = previous["ticket_id"]
+        current = proposed.get(key)
+        if (
+            current is None
+            or current.description != previous["description"]
+            or sorted(current.acceptance_criteria)
+            != sorted(previous["acceptance_criteria"])
+        ):
+            return (
+                key if re.fullmatch(r"T[1-9][0-9]{0,3}", key) else "an approved ticket"
+            )
+    return None
+
+
 async def save_reply(
     db: AsyncEngine,
     params: dict[str, Any],
@@ -319,6 +387,7 @@ async def save_reply(
     plan = None
     architecture = None
     question = None
+    review = None
     failure = None
     if u.cost_usd is None:
         failure = "cost_unknown"
@@ -367,6 +436,16 @@ async def save_reply(
                         if t["ticket_id"] not in view["completed"]
                     ]
                 architecture, plan = validate_proposal(response, view)
+                if (
+                    view.get("status") == "approved"
+                    and not view.get("keep_tickets")
+                    and not (isinstance(body, Generation) and body.revise_requirements)
+                ):
+                    changed = changed_requirement(plan, view)
+                    if changed:
+                        raise DesignConflict(
+                            f"The Architect changed or removed the description or acceptance criteria for {changed}. Should we preserve the approved behavior? If you want a change, describe it here and select Allow requirement changes before generating again."
+                        )
                 if view.get("failed_ticket") and view["architecture"]:
                     ticket = view["failed_ticket"]
                     old = TaskDesign.model_validate(
@@ -378,27 +457,25 @@ async def save_reply(
                     if new.check != old.check or not old.writable < new.writable:
                         raise DiscussionDenied("architect_unchanged_scope")
         except DiscussionDenied as exc:
-            failure = str(exc)
+            review = {
+                "architect_ids": "The proposed design does not cover exactly the remaining tickets. Can we keep their IDs and assign each one a file and check?",
+                "architect_unchanged_scope": "The failed check still needs a repair. Which dependency should the ticket also be allowed to edit while keeping that check?",
+            }.get(str(exc))
+            if not review:
+                failure = str(exc)
         except json.JSONDecodeError:
-            failure = "architect_json"
+            review = "The design was incomplete or unreadable. Can we split the plan into smaller stages while keeping the agreed behavior?"
         except UnsupportedBuild:
-            failure = "architect_build"
+            review = "The build needs a compatible package.json prerequisite and supported package versions. Can we use the isolated build catalog for this project?"
+        except DesignConflict as exc:
+            review = str(exc)
         except ValidationError as exc:
-            fields = {e["loc"][-1] for e in exc.errors() if e["loc"]}
-            failure = (
-                "architect_build"
-                if any(
-                    isinstance(err.get("input"), dict)
-                    and err["input"].get("check") in ("web.install", "web.build")
-                    or "packages" in err["loc"]
-                    for err in exc.errors()
-                )
-                else "architect_scope"
-                if fields.intersection({"path", "check", "operation"})
-                else "plan_invalid"
-            )
+            review = field_question(exc)
         except (ValueError, KeyError, TypeError):
-            failure = "architect_scope" if view.get("keep_tickets") else "plan_invalid"
+            review = "The ticket structure or dependencies could not be verified. Can we keep the agreed behavior and rebuild the plan with prerequisites first?"
+    if review:
+        plan = architecture = None
+        question = "Planning review. " + review + " The existing plan is unchanged."
     async with db.begin() as c:
         await c.execute(
             text("""INSERT INTO provider_usage(project_id,revision,role,model,input_tokens,output_tokens,cost_usd,elapsed_ms,retries,request_id)
@@ -447,7 +524,9 @@ async def save_reply(
                                         "Design remaining tickets"
                                         if view.get("keep_tickets")
                                         else "Generate plan from conversation",
-                                        "The Architect needs your input. "
+                                        str(question)
+                                        if review
+                                        else "The Architect needs your input. "
                                         + str(question),
                                     ]
                                 )

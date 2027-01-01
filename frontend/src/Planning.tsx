@@ -318,6 +318,7 @@ function Review({
   const view = stale ? initial : data;
   const { turns, revision, status, version, tickets, github } = view;
   const [editing, edit] = useState<Ticket[] | null>(null);
+  const [revisionConsent, setRevisionConsent] = useState<number | null>(null);
   const [checked, confirm] = useState(false);
   const history = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -489,6 +490,22 @@ function Review({
               <Send />
               {view.discussion ? "Discuss with Manager" : "Send message"}
             </button>
+            {view.discussion &&
+              status === "approved" &&
+              !view.complete &&
+              !view.redesign_only && (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={revisionConsent === version}
+                    disabled={locked || !!editing}
+                    onChange={(e) =>
+                      setRevisionConsent(e.target.checked ? version : null)
+                    }
+                  />
+                  Allow requirement changes discussed in chat for this draft
+                </label>
+              )}
             {view.discussion && (
               <button
                 className="primary"
@@ -507,7 +524,12 @@ function Review({
                       "Ask the Architect for a new plan using saved chat and selected source files? A valid draft replaces the current plan, pauses publication and retires any unchanged attempt without a commit.",
                     )
                   )
-                    act("generate");
+                    act(
+                      "generate",
+                      revisionConsent === version
+                        ? { revise_requirements: true }
+                        : {},
+                    );
                 }}
               >
                 <ClipboardList aria-hidden="true" />

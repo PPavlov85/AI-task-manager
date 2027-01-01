@@ -85,8 +85,11 @@ def test_build_scope() -> None:
                 {**plan.work["T1"].model_dump(), "packages": pins}
             )
     proposal["tickets"][1]["dependencies"] = []
+    inferred, draft = validate_proposal(proposal, view)
+    assert draft.tickets[1].dependencies == ["T1"]
+    assert inferred.work["T2"].references == {"package.json"}
     with pytest.raises(UnsupportedBuild):
-        validate_proposal(proposal, view)
+        validate_proposal(proposal, {**view, "keep_tickets": True})
 
 
 def build(
