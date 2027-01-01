@@ -1,3 +1,4 @@
+import { useState } from "react";
 import "@testing-library/jest-dom/vitest";
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
@@ -68,9 +69,22 @@ function open(view: Schema["PlanningView"] | null = draft) {
     return Response.json({}, { status: state.code });
   });
   vi.stubGlobal("fetch", send);
+  function Editor() {
+    const [message, setMessage] = useState("");
+    return (
+      <Planning
+        project={project}
+        csrf="csrf"
+        expire={vi.fn()}
+        message={message}
+        setMessage={setMessage}
+        sent={() => setMessage("")}
+      />
+    );
+  }
   render(
     <QueryClientProvider client={client}>
-      <Planning project={project} csrf="csrf" expire={vi.fn()} />
+      <Editor />
     </QueryClientProvider>,
   );
   return { state, send, user: userEvent.setup(), client };
@@ -95,6 +109,7 @@ it("recovers from a failed read and sends the first message by keyboard", async 
   await user.tab();
   await user.keyboard("{Enter}");
   expect(await screen.findByText("Plan the calculator")).toBeVisible();
+  expect(screen.getByLabelText("Message Manager")).toHaveValue("");
   expect(send).toHaveBeenCalledWith(
     "/api/v1/projects/1/messages",
     expect.objectContaining({

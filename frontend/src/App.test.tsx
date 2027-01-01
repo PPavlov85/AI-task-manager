@@ -171,3 +171,19 @@ it("checks models before project creation and clears stale results", async () =>
   await user.type(screen.getAllByDisplayValue("openai/gpt-4o-mini")[0], "x");
   expect(screen.queryByText(/Unavailable for this key/)).toBeNull();
 });
+it("keeps the unsent Manager draft on tab switches until manually cleared", async () => {
+  mock();
+  const user = await connect();
+  await user.click(screen.getByText("Create project"));
+  const field = () => screen.findByLabelText("Message Manager");
+  await user.type(await field(), "Add subtraction");
+  const switchTabs = async () => {
+    await user.click(screen.getByText("Settings"));
+    await user.click(screen.getByText("Manager & plan"));
+  };
+  await switchTabs();
+  expect(await field()).toHaveValue("Add subtraction");
+  await user.clear(await field());
+  await switchTabs();
+  expect(await field()).toHaveValue("");
+});
