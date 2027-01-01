@@ -23,6 +23,8 @@ type Props = Composer & {
   expire: () => void;
 };
 const managerErrors: Record<string, string> = {
+  architect_build:
+    "The web build needs a root package.json ticket and supported package versions. Ask the Manager for the isolated build catalog, then regenerate the plan.",
   architect_ids:
     "The Architect returned the wrong ticket IDs. Ask the Manager to preserve the remaining IDs, then choose Design remaining tickets.",
   architect_json:
@@ -538,6 +540,19 @@ function Review({
                 <div className="architecture">
                   <strong>Architecture</strong>
                   <p>{view.architecture.summary}</p>
+                  {Object.values(view.architecture.work).some((spec) =>
+                    ["web.install", "web.build"].includes(spec.check),
+                  ) && (
+                    <div className="buildNotice">
+                      <strong>Isolated Docker build</strong>
+                      <p>
+                        Approval allows the listed dependencies to be installed
+                        in a temporary container. Builds run offline with
+                        install scripts disabled. The container and its output
+                        are discarded after each check.
+                      </p>
+                    </div>
+                  )}
                   <h3>Proposed files and checks</h3>
                   <ul className="designFiles">
                     {Object.entries(view.architecture.work).map(
@@ -681,6 +696,18 @@ function Review({
                               Read only · <code>{name}</code>
                             </p>
                           ))}
+                          {design.check === "web.install" && (
+                            <p>
+                              Verify package.json and install the approved
+                              versions in Docker.
+                            </p>
+                          )}
+                          {design.check === "web.build" && (
+                            <p>
+                              Bundle this entry with its approved imports and
+                              check TypeScript types where applicable.
+                            </p>
+                          )}
                           {design.check === "node.manifest" && (
                             <p>
                               Checks validate the approved dependency versions

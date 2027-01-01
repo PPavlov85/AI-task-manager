@@ -27,6 +27,8 @@ def failure_codes(output: bytes) -> str:
 def describe(profile: str, outcome: str, codes: str) -> str | None:
     if outcome == "timeout":
         return "The check exceeded its time limit."
+    if outcome == "infrastructure" and profile in ("web.install", "web.build"):
+        return "Check Docker and restore the locked package cache with make web-packages before resuming."
     if outcome == "infrastructure":
         return "The check runner could not complete the test."
     if outcome != "failed":
@@ -39,6 +41,8 @@ def describe(profile: str, outcome: str, codes: str) -> str | None:
         )
     return {
         "calculator.ui": "Check for two numeric inputs, a Calculate button and a result area.",
+        "web.install": "Use root package.json with the exact approved dependencies. Remove scripts, overrides and custom install settings.",
+        "web.build": "Check the approved dependencies, relative imports, TypeScript types and component syntax. Every local import must be a direct ticket prerequisite.",
         "web.static": "Check for HTML tags or CSS declarations with balanced delimiters.",
         "node.manifest": "Use a valid package.json with only approved exact dependencies and no scripts.",
         "node.test": "Run at least one passing node:test case with only approved source dependencies.",

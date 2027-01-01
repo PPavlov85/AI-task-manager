@@ -34,7 +34,7 @@ from task_manager.adapters.runner.calculator import CONTRACT
 from task_manager.adapters.runner.registry import check
 from task_manager.adapters.workspace import files
 from task_manager.adapters.workspace.worker import LocalTool
-from task_manager.application.architecture import TaskDesign
+from task_manager.application.architecture import WEB_CHECKS, WEB_ENTRIES, TaskDesign
 from task_manager.application.context import (
     MAX_BYTES,
     Context,
@@ -319,6 +319,16 @@ async def work(
                 check_names = names.union(["server.js"])
             elif profile == "python.unittest":
                 check_names = names.union(n for n in references if n.endswith(".py"))
+            elif profile in WEB_CHECKS:
+                if not design:
+                    raise PermissionError
+                if profile == "web.build":
+                    check_names = names.union(
+                        n
+                        for n in references
+                        if n == "package.json"
+                        or n.endswith((*WEB_ENTRIES, ".css", ".cjs"))
+                    )
             elif profile == "node.test":
                 check_names = names.union(
                     n
@@ -335,7 +345,7 @@ async def work(
                     {**vars(r), "token": runner},
                 ):
                     return
-            if profile == "node.manifest" and design:
+            if profile in ("node.manifest", *WEB_CHECKS) and design:
                 result = await local(
                     check,
                     path,
@@ -345,6 +355,7 @@ async def work(
                     timeout,
                     runner,
                     tuple(design.packages),
+                    design.path,
                 )
             else:
                 result = await local(
@@ -442,8 +453,10 @@ async def work(
         instruction = "Assess the diff and checks against all criteria. Echo the exact candidate SHA."
     if design:
         extra["approved_design"] = design.model_dump(exclude_defaults=True)
-        if design.check == "node.manifest":
+        if design.check in ("node.manifest", "web.install"):
             instruction += " Use only name, version, private, type and dependencies fields. Dependencies must exactly match approved packages, each with its exact version. No scripts."
+        elif design.check == "web.build":
+            instruction += " The Docker runner bundles browser code with automatic React JSX, strict TypeScript and Vue single-file component support. Use only approved package names and read-only dependencies. No remote or dynamic imports."
     payload = safe(encode({"ticket": ctx.payload, "workspace": extra}))
     if len(payload.encode()) > MAX_BYTES:
         raise ValueError

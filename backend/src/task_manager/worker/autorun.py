@@ -23,19 +23,26 @@ from task_manager.adapters.postgres.limits import (
 from task_manager.adapters.postgres.merge import merge
 from task_manager.adapters.postgres.publication import publish
 from task_manager.adapters.postgres.pulls import submit
+from task_manager.application.architecture import WEB_CHECKS
 from task_manager.settings import Settings
 from task_manager.worker.candidate import candidate
 from task_manager.worker.recovery import recover_local
 
 
 async def advance(
-    db: AsyncEngine, p: int, root: Path, timeout: float, *, recover: bool = False
+    db: AsyncEngine,
+    p: int,
+    root: Path,
+    timeout: float,
+    *,
+    recover: bool = False,
+    web_timeout: float | None = None,
 ) -> None:
     async with db.connect() as c:
         row = (
             (
                 await c.execute(
-                    text("""SELECT p.*,j.revision,j.state AS publication,r.id AS run
+                    text("""SELECT p.*,j.revision,j.state AS publication,r.id AS run,r.required_checks
             FROM projects p JOIN publication_jobs j ON j.project_id=p.id
             LEFT JOIN ticket_runs r ON r.project_id=p.id AND r.released_at IS NULL
             WHERE p.id=:p AND j.revision=(SELECT max(revision) FROM plan_revisions WHERE project_id=p.id)"""),
@@ -114,7 +121,10 @@ async def advance(
                 root,
                 f"https://github.com/{target.owner}/{target.repository}.git",
                 token,
-                timeout,
+                web_timeout
+                if web_timeout
+                and set(row["required_checks"] or ()).intersection(WEB_CHECKS)
+                else timeout,
             )
         elif r.state == "pr_pending":
             if not recover:
@@ -189,7 +199,13 @@ async def turn(db: AsyncEngine, p: int, root: Path, settings: Settings) -> None:
         if remaining <= 0:
             raise Exhausted
         async with asyncio.timeout(float(remaining)) as deadline:
-            await advance(db, p, root, settings.check_timeout)
+            await advance(
+                db,
+                p,
+                root,
+                settings.check_timeout,
+                web_timeout=settings.web_check_timeout,
+            )
     except Exhausted:
         reason = "budget"
     except TimeoutError:

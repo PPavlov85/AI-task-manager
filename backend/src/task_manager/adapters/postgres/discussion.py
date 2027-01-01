@@ -26,6 +26,7 @@ from task_manager.application.architecture import (
     Architecture,
     Clarification,
     TaskDesign,
+    UnsupportedBuild,
 )
 from task_manager.application.context import MAX_BYTES, Usage, digest, encode, safe
 from task_manager.application.planning import (
@@ -380,10 +381,19 @@ async def save_reply(
             failure = str(exc)
         except json.JSONDecodeError:
             failure = "architect_json"
+        except UnsupportedBuild:
+            failure = "architect_build"
         except ValidationError as exc:
             fields = {e["loc"][-1] for e in exc.errors() if e["loc"]}
             failure = (
-                "architect_scope"
+                "architect_build"
+                if any(
+                    isinstance(err.get("input"), dict)
+                    and err["input"].get("check") in ("web.install", "web.build")
+                    or "packages" in err["loc"]
+                    for err in exc.errors()
+                )
+                else "architect_scope"
                 if fields.intersection({"path", "check", "operation"})
                 else "plan_invalid"
             )

@@ -2730,6 +2730,7 @@ async def restore_timeline(url: URL, container: str, root: Path) -> None:
         ("server.js", "calculator.api"),
         ("src/services/sum.js", "node.syntax"),
         ("app/package.json", "node.manifest"),
+        ("package.json", "web.install"),
     ],
 )
 def test_architect_handoff(
@@ -2756,7 +2757,7 @@ async def architect_handoff(
     from task_manager.application.context import Usage
     from task_manager.application.planning import DiscussionDenied, Generation, Version
 
-    manifest = check_id == "node.manifest"
+    manifest = check_id in ("node.manifest", "web.install")
     db = engine(url)
     try:
         async with db.begin() as c:
@@ -2816,7 +2817,7 @@ async def architect_handoff(
             },
         }
         if manifest:
-            answer["architecture"]["work"]["T2"]["packages"] = ["react@19.2.0"]
+            answer["architecture"]["work"]["T2"]["packages"] = ["react@19.3.1"]
         answer["tickets"] = [{"description": "ignore model rewrite"}]
         answer["architecture"]["work"]["T1"] = {"ignored": True}
         for _ in range(2):
@@ -2901,7 +2902,7 @@ async def architect_handoff(
                 assert body["workspace"]["files"] == {target: ""}
                 result = Replacement(
                     path=target,
-                    replacement='{"dependencies":{"react":"19.2.0"}}'
+                    replacement='{"dependencies":{"react":"19.3.1"}}'
                     if manifest
                     else SERVER.decode(),
                 )
