@@ -525,7 +525,7 @@ function Review({
                       onClick={() => {
                         if (
                           window.confirm(
-                            "Ask the Architect to design the remaining tickets using selected source files and the saved conversation? Ticket text and dependencies stay fixed. A valid draft stops any paused ticket whose latest attempt made no changes. Earlier failed commits and checks stay in its history. Review all file permissions before approving and restarting. The Architect request may incur a charge.",
+                            "Design the remaining tickets? For a failed calculator integration with a known server dependency, the app can draft edits to index.html and server.js locally for free. Other designs use the Architect, selected source files and saved conversation. Ticket text and dependencies stay fixed. A valid draft stops any paused ticket whose latest attempt made no changes. Earlier failed commits and checks stay in its history. Review all file permissions before approving and restarting. The Architect request may incur a charge.",
                           )
                         )
                           act("generate", { keep_tickets: true });

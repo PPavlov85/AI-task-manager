@@ -2988,23 +2988,35 @@ async def dependency_correction(
             await discuss(
                 db, 1, "ordinary", Version(expected_version=version), architect
             )
-        with pytest.raises(DiscussionDenied, match="architect_unchanged_scope"):
-            await discuss(
-                db,
-                1,
-                "no new permissions",
-                Generation(expected_version=version, keep_tickets=True),
-                architect,
+        # Other designs still go through the Architect and its scope guard.
+        with patch.context() as remote:
+            remote.setattr(
+                "task_manager.adapters.postgres.discussion.integration_repair",
+                lambda *_: None,
             )
+            with pytest.raises(DiscussionDenied, match="architect_unchanged_scope"):
+                await discuss(
+                    db,
+                    1,
+                    "no new permissions",
+                    Generation(expected_version=version, keep_tickets=True),
+                    architect,
+                )
         assert require(await store.get(run.id), "paused")
-        extra_files.append("server.js")
-        await discuss(
-            db,
-            1,
-            "redesign",
-            Generation(expected_version=version, keep_tickets=True),
-            architect,
-        )
+
+        async def offline(project: int, payload: str) -> tuple[str, Usage]:
+            pytest.fail("Local recovery must not call the provider")
+
+        request = Generation(expected_version=version, keep_tickets=True)
+        result = await discuss(db, 1, "redesign", request, offline)
+        assert result == await discuss(db, 1, "redesign", request, offline)
+        async with db.connect() as c:
+            assert (
+                await c.scalar(
+                    text("SELECT count(*) FROM provider_usage WHERE role='architect'")
+                )
+                == 1
+            )
         draft = await workspace(db, 1)
         assert draft["status"] == "draft" and draft["architecture"]["work"]["T2"][
             "edit_files"
