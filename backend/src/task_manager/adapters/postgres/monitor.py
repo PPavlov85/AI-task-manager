@@ -30,6 +30,7 @@ from task_manager.adapters.postgres.execution import (
 from task_manager.adapters.postgres.merge import merge
 from task_manager.adapters.postgres.projects import Conflict, remember, replay
 from task_manager.adapters.postgres.pulls import candidate
+from task_manager.adapters.postgres.worker_settings import read as read_budget
 from task_manager.application.context import digest, encode, safe
 from task_manager.application.contracts import Contract
 
@@ -138,6 +139,7 @@ class Monitor(BaseModel):
     completion: Completion | None = None
     needs_interface: bool = False
     start_revision: int | None = None
+    budget_version: str | None = None
     idle_reason: str | None = None
     timeline: list[Activity]
     known: str | None
@@ -207,6 +209,14 @@ async def snapshot(db: AsyncEngine, project: int) -> dict[str, Any]:
             "unknown": costs.unknown,
             "run": None,
         }
+        budget = await read_budget(c, project)
+        if (
+            budget
+            and budget.budget_stop
+            and budget.spending_available
+            and not budget.busy
+        ):
+            result["budget_version"] = budget.version
         row = (
             await c.execute(
                 text("""
@@ -291,8 +301,7 @@ async def snapshot(db: AsyncEngine, project: int) -> dict[str, Any]:
             params,
         ):
             result["idle_reason"] = (
-                "Execution paused. Open Settings → Worker limits to review usage, "
-                "increase exhausted limits and choose Save and resume."
+                "Execution paused. Review the spending threshold in Settings before resuming."
             )
             return result
         if not row or (
@@ -334,7 +343,7 @@ async def snapshot(db: AsyncEngine, project: int) -> dict[str, Any]:
                 )
             elif not setup.project_id or not setup.role_policy:
                 result["idle_reason"] = (
-                    "Tickets published. Configure worker permissions, checks and limits on the server to enable execution."
+                    "Tickets published. Configure worker permissions and checks on the server to enable execution."
                 )
             elif not setup.spending_cents:
                 result["idle_reason"] = (
@@ -351,7 +360,7 @@ async def snapshot(db: AsyncEngine, project: int) -> dict[str, Any]:
                 )
             elif setup.stopped or setup.pending:
                 result["idle_reason"] = (
-                    "Worker stopped. Check worker limits and unresolved provider requests."
+                    "Worker stopped. Check spending and unresolved provider requests."
                 )
             else:
                 result["idle_reason"] = (

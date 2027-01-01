@@ -186,30 +186,21 @@ async def turn(db: AsyncEngine, p: int, root: Path, settings: Settings) -> None:
     if await summary(db, p):
         return
     async with db.begin() as c:
-        remaining = await c.scalar(
+        claimed = await c.scalar(
             text("""UPDATE worker_limits SET started=clock_timestamp(),served=clock_timestamp()
             WHERE project_id=:p AND started IS NULL AND stopped IS NULL
-            RETURNING seconds_limit-elapsed"""),
+            RETURNING project_id"""),
             {"p": p},
         )
-    if remaining is None:
+    if claimed is None:
         return
     reason = None
     try:
-        if remaining <= 0:
-            raise Exhausted
-        async with asyncio.timeout(float(remaining)) as deadline:
-            await advance(
-                db,
-                p,
-                root,
-                settings.check_timeout,
-                web_timeout=settings.web_check_timeout,
-            )
+        await advance(
+            db, p, root, settings.check_timeout, web_timeout=settings.web_check_timeout
+        )
     except Exhausted:
         reason = "budget"
-    except TimeoutError:
-        reason = "budget" if deadline.expired() else "infrastructure"
     except UnknownCharge:
         reason = "uncertain"
     except Exception:  # noqa: BLE001 - isolate untrusted adapter failures

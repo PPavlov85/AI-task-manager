@@ -91,7 +91,6 @@ async def generate(
             context.model,
             provider=OpenRouterProvider(openai_client=sdk),
             settings=OpenRouterModelSettings(
-                max_tokens=4096,
                 openrouter_usage={"include": True},
                 openrouter_provider={
                     "require_parameters": True,
