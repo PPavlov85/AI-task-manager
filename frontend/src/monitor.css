@@ -215,7 +215,7 @@
 .monitor .ticketMeta a:hover {
   text-decoration: underline;
 }
-.stateTag {
+.monitor .stateTag {
   background: #eeebff;
   color: var(--purple);
   padding: 5px 10px;
@@ -224,8 +224,8 @@
   font-weight: 650;
   text-transform: capitalize;
 }
-.stateTag.paused,
-.stateTag.blocked {
+.monitor .stateTag.paused,
+.monitor .stateTag.blocked {
   background: #fff0d6;
   color: #894811;
 }

@@ -485,9 +485,9 @@ export default function Monitor({
             ) : r ? (
               <>
                 <div className="ticketMeta">
-                  <span className={"stateTag " + r.state}>
+                  <strong className={"stateTag " + r.state}>
                     {label(r.state)}
-                  </span>
+                  </strong>
                   <span>
                     Revision {r.revision} · Attempt {r.attempt}
                     {r.attempt > 1 &&
