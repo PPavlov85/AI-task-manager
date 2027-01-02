@@ -96,6 +96,15 @@ it("clears automatic mode on a branch change", async () => {
 it("registers manual settings with four models, cents and CSRF", async () => {
   const fetcher = mock();
   const user = await connect();
+  const qaTokens = screen.getByLabelText("QA max output tokens");
+  expect(qaTokens).toHaveValue(4096);
+  await user.clear(qaTokens);
+  await user.type(qaTokens, "3072");
+  await user.selectOptions(
+    screen.getByLabelText("Architect reasoning"),
+    "medium",
+  );
+  await user.click(screen.getByLabelText("Retry incomplete QA replies once"));
   const amount = screen.getByLabelText("Spending threshold (USD)");
   await user.clear(amount);
   await user.type(amount, "-1");
@@ -125,6 +134,11 @@ it("registers manual settings with four models, cents and CSRF", async () => {
     board_id: "PVT_test",
     merge_mode: "manual",
     expected_version: 0,
+  });
+  expect(body.generation).toMatchObject({
+    qa: { max_tokens: 3072, effort: "low" },
+    architect: { max_tokens: 16384, effort: "medium" },
+    retry_qa: false,
   });
   expect(Object.keys(body.models)).toEqual([
     "manager",

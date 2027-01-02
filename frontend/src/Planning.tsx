@@ -23,6 +23,8 @@ type Props = Composer & {
   expire: () => void;
 };
 const managerErrors: Record<string, string> = {
+  generation_length:
+    "The reply reached its output limit. Review the role’s maximum tokens and reasoning in Settings before retrying.",
   architect_build:
     "The web build needs a root package.json ticket and supported package versions. Ask the Manager for the isolated build catalog, then regenerate the plan.",
   architect_ids:

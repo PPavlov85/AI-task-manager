@@ -702,3 +702,23 @@ resume** verifies the same head, retaining the correction count and requiring fr
 checks and QA. Normal spending and merge settings apply. Calculator service checks
 include approved JavaScript prerequisites. Node tests may also use approved HTML
 and CSS fixtures from the same commit.
+
+### Role generation settings
+
+Settings → Agent models configures the maximum output per connected request and
+reasoning effort for each role. Manager defaults to 2,048 tokens, Architect to
+16,384, Developer to 12,288 and QA to 4,096. QA requests low effort when supported,
+and the other roles use provider defaults. Use Auto for models without configurable
+reasoning. Saved limits apply at the next request, including a retry on a paused
+commit. The run's selected models, permitted files and tool permissions stay fixed.
+
+QA asks for a single structured verdict on the exact candidate using the current
+diff, approved design and check evidence. A valid rejection follows the correction
+workflow. A truncated or invalid assessment cannot approve a candidate. The worker
+records available cost, generation ID, finish reason and token counts. When enabled,
+one additional request can be made for an incomplete assessment on the same head
+after settlement and a fresh spending check. Unknown charges still stop the worker.
+
+For a legacy or unconfirmed request, verify the exact USD cost in provider activity
+before entering it in Execution. **Record verified charge** updates accounting and
+leaves the ticket paused. **Resolve and resume** is a separate paid action.

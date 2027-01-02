@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
+import httpx2 as http
 from openai import APIConnectionError, APIStatusError, APITimeoutError
 from pydantic import SecretStr
 from pydantic_ai.exceptions import ModelHTTPError, UnexpectedModelBehavior
@@ -48,7 +49,13 @@ from task_manager.application.context import (
 from task_manager.application.contracts import Contract
 from task_manager.application.execution import Run
 from task_manager.domain.checks import Outcome
-from task_manager.worker.roles import Assessment, Direction, Edit, generate
+from task_manager.worker.roles import (
+    Assessment,
+    Direction,
+    Edit,
+    InvalidReview,
+    generate,
+)
 
 
 async def local[**P, T](
@@ -457,7 +464,13 @@ async def work(
             "candidate": r.head,
             "diff": {n: await local(files.diff, path, r.base, n) for n in names},
         }
-        instruction = "Assess the diff and checks against all criteria. Echo the exact candidate SHA."
+        instruction = (
+            "Evaluate the current diff and passing checks against each acceptance criterion. "
+            "Return one verdict immediately. Echo the exact candidate SHA. "
+            "Accept only when all requirements are met. Reject for a concrete blocker or insufficient evidence. "
+            "Use at most two short sentences for findings. On rejection state the exact fix. "
+            "Do not repeat the diff, code, or review process."
+        )
     if design:
         extra["approved_design"] = design.model_dump(exclude_defaults=True)
         if design.check in ("node.manifest", "web.install"):
@@ -478,6 +491,30 @@ async def work(
     output = await dispatch(db, r, inv, ctx, row.role_policy)
     if output is None:
         return
+    if not dev and isinstance(output, InvalidReview):
+        if ctx.generation.retry_qa:
+            await local(clean, path, branch, expected)
+            inv, retry = await ContextStore(db).prepare(
+                Request(r.project, r.id, r.corrections + 1, "qa"),
+                remote=True,
+                sources=content,
+            )
+            for tool in ("read", "check", "diff"):
+                retry.authorize(tool)
+            retry = replace(
+                retry,
+                payload=ctx.payload,
+                instructions=ctx.instructions
+                + " The prior answer was incomplete. Return the verdict and one short finding only.",
+            )
+            output = await dispatch(db, r, inv, retry, row.role_policy)
+            if output is None:
+                return
+        if isinstance(output, InvalidReview):
+            async with locked(db, r, "verifying") as c:
+                if c:
+                    await move(c, r, "paused", output.reason)
+            return
     if dev:
         reason = "developer_format"
         try:
@@ -548,7 +585,9 @@ async def dispatch(
         code = "unconfirmed"
         if isinstance(exc, (ModelHTTPError, APIStatusError)):
             code = f"http_{exc.status_code}"
-        elif isinstance(exc, (APITimeoutError, TimeoutError)):
+        elif isinstance(exc, http.HTTPStatusError):
+            code = f"http_{exc.response.status_code}"
+        elif isinstance(exc, (APITimeoutError, TimeoutError, http.TimeoutException)):
             code = "timeout"
         elif isinstance(exc, APIConnectionError):
             code = "connection"
@@ -560,7 +599,12 @@ async def dispatch(
                 {"code": code, "inv": inv},
             )
         raise
-    await settle(db, inv, usage)
+    await settle(
+        db,
+        inv,
+        usage,
+        failure=output.reason if isinstance(output, InvalidReview) else None,
+    )
     await charge(
         db,
         r,

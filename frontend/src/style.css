@@ -442,3 +442,42 @@ footer .deleteProject {
 footer .deleteProject:hover {
   background: #fff1ef;
 }
+.roleFields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 146px 123px;
+  gap: 12px;
+  align-items: end;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+}
+.roleFields small {
+  grid-column: 1/-1;
+}
+.roleFields :is(input, select) {
+  height: 42px;
+}
+.modelHint {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+.qaRetry {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 18px 0 6px;
+}
+.qaRetry input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--purple);
+}
+@media (max-width: 850px) {
+  .roleFields {
+    grid-template-columns: 1fr 1fr;
+  }
+  .roleFields label:first-child {
+    grid-column: 1/-1;
+  }
+}

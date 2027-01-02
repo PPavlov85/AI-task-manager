@@ -5,7 +5,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-COLUMNS = "id,repository_id,target_branch,board_id,models,merge_mode,version,github,spending_cents"
+COLUMNS = "id,repository_id,target_branch,board_id,models,merge_mode,version,github,spending_cents,generation"
 
 
 class Conflict(Exception):
@@ -75,12 +75,12 @@ async def save(
         if project_id is None:
             if values["expected_version"] != 0:
                 raise Conflict
-            sql = """INSERT INTO projects(repository_id,target_branch,board_id,models,merge_mode,github,spending_cents)
-                VALUES (:repository_id,:target_branch,:board_id,CAST(:models AS jsonb),:merge_mode,CAST(:github AS jsonb),:spending_cents)
+            sql = """INSERT INTO projects(repository_id,target_branch,board_id,models,merge_mode,github,spending_cents,generation)
+                VALUES (:repository_id,:target_branch,:board_id,CAST(:models AS jsonb),:merge_mode,CAST(:github AS jsonb),:spending_cents,coalesce(CAST(:generation AS jsonb),'{}'::jsonb))
                 ON CONFLICT(repository_id) DO NOTHING"""
         else:
             sql = """UPDATE projects SET target_branch=:target_branch,board_id=:board_id,
-                models=CAST(:models AS jsonb),merge_mode=:merge_mode,github=CAST(:github AS jsonb),spending_cents=:spending_cents,version=version+1
+                models=CAST(:models AS jsonb),merge_mode=:merge_mode,github=CAST(:github AS jsonb),generation=coalesce(CAST(:generation AS jsonb),generation),spending_cents=:spending_cents,version=version+1
                 WHERE id=:id AND version=:expected_version"""
         row = (
             (
@@ -91,6 +91,9 @@ async def save(
                         "id": project_id,
                         "github": json.dumps(values.get("github")),
                         "models": json.dumps(values["models"]),
+                        "generation": json.dumps(values["generation"])
+                        if values.get("generation")
+                        else None,
                     },
                 )
             )

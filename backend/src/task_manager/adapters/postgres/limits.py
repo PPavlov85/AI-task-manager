@@ -48,11 +48,13 @@ async def charge(
             raise Exhausted
 
 
-async def settle(db: AsyncEngine, inv: int, u: Usage) -> None:
+async def settle(
+    db: AsyncEngine, inv: int, u: Usage, *, failure: str | None = None
+) -> None:
     async with db.begin() as c:
-        params = {**vars(u), "inv": inv}
+        params = {**vars(u), "inv": inv, "failure": failure}
         p = await c.scalar(
-            text("""UPDATE role_invocations SET actual_model=:model WHERE id=:inv
+            text("""UPDATE role_invocations SET actual_model=:model,failure_code=:failure,finish_reason=:finish_reason,reasoning_tokens=:reasoning_tokens WHERE id=:inv
             AND actual_model IS NULL AND role=:role RETURNING project_id"""),
             params,
         )
@@ -77,14 +79,25 @@ class UnknownCharge(Exception):
     pass
 
 
-async def reconcile_charge(db: AsyncEngine, inv: int, amount: Decimal) -> None:
+async def reconcile_charge(
+    db: AsyncEngine, inv: int, amount: Decimal, *, scope: tuple[int, int] | None = None
+) -> None:
     """Owner supplies the verified amount, including zero for a confirmed non-dispatch."""
     if not amount.is_finite() or amount < 0:
         raise ValueError
     async with db.begin() as c:
+        if scope is not None and not await c.scalar(
+            text("""
+          SELECT 1 FROM ticket_runs r JOIN role_invocations i ON i.run_id=r.id AND i.project_id=r.project_id
+          WHERE r.id=:run AND r.project_id=:project AND i.id=:inv
+          AND r.state='paused' AND r.reason='uncertain' AND r.released_at IS NULL
+          FOR UPDATE OF r"""),
+            {"project": scope[0], "run": scope[1], "inv": inv},
+        ):
+            raise ValueError
         params = {"inv": inv, "amount": amount}
         p = await c.scalar(
-            text("""SELECT project_id FROM worker_limits WHERE stopped='uncertain'
+            text("""SELECT project_id FROM worker_limits WHERE stopped='uncertain' AND started IS NULL AND (pending IS NULL OR pending=:inv)
             AND (pending=:inv OR project_id IN (SELECT project_id FROM provider_usage
             WHERE worker_invocation=:inv AND cost_usd IS NULL)) FOR UPDATE"""),
             params,

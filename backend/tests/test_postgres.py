@@ -683,6 +683,10 @@ async def api_scenario(url: URL) -> None:
                     ("manager", "architect", "developer", "qa"), "provider/model"
                 ),
             }
+            settings["generation"] = {
+                "qa": {"max_tokens": 3072, "effort": "low"},
+                "retry_qa": False,
+            }
             body = {**settings, "repository_id": 111}
             assert (await client.post("projects", json=body)).status_code == 422
             client.headers["Idempotency-Key"] = "register"
@@ -692,6 +696,7 @@ async def api_scenario(url: URL) -> None:
                 {"board_id": owner},
                 {"models": {}},
                 {"token": owner},
+                {"generation": {"qa": {"max_tokens": 0}}},
             )
             for invalid in invalid_cases:
                 rejected = await client.post("projects", json=body | invalid)
@@ -701,6 +706,10 @@ async def api_scenario(url: URL) -> None:
             )
             assert first.status_code == retry.status_code == 201
             assert first.json() == retry.json()
+            assert (
+                first.json()["generation"]["qa"]["max_tokens"] == 3072
+                and not first.json()["generation"]["retry_qa"]
+            )
             assert (
                 first.json()["merge_mode"] == "manual" and first.json()["version"] == 1
             )
@@ -2266,6 +2275,25 @@ async def autorun_scenario(url: URL, root: Path, patch: pytest.MonkeyPatch) -> N
             assert "Use a different approach" in data["workspace"]["feedback"]
         if name == "5A":
             retries.append(ctx.instructions)
+        if (
+            ctx.role == "qa"
+            and name in ("1A", "2A")
+            and calls.count((name, ctx.role)) == 1
+        ):
+            from task_manager.worker.roles import InvalidReview
+
+            return Usage(
+                "qa",
+                "script",
+                10,
+                50,
+                Decimal(".05" if name == "1A" else ".001"),
+                1,
+                0,
+                "gen-script-" + name,
+                "length",
+                48,
+            ), InvalidReview(reason="qa_length")
         if name == "3A":
             raise asyncio.CancelledError
         output: Contract
@@ -2408,7 +2436,14 @@ async def autorun_scenario(url: URL, root: Path, patch: pytest.MonkeyPatch) -> N
         assert report["totals"]["known_cost"] == done["known"]
         assert [t["ticket_id"] for t in done["completion"]["tickets"]] == ["A", "B"]
         assert peak == 2 and len(merges) == 2 and len(remotes) == 2
-        assert calls.count(("3A", "developer")) == 1 and len(calls) == 21
+        assert calls.count(("3A", "developer")) == 1 and len(calls) == 22
+        assert calls.count(("1A", "qa")) == 1 and calls.count(("2A", "qa")) == 2
+        async with db.connect() as c:
+            assert await c.scalar(
+                text(
+                    "select count(*)=2 from role_invocations where role='qa' and finish_reason='length' and reasoning_tokens=48"
+                )
+            )
         assert (
             calls.count(("8A", "architect")) == 1
             and calls.count(("8A", "developer")) == 5
@@ -2535,7 +2570,9 @@ async def autorun_scenario(url: URL, root: Path, patch: pytest.MonkeyPatch) -> N
         )
         assert unknown and pending
         await reconcile_charge(db, unknown, Decimal(0))
-        await reconcile_charge(db, pending, Decimal(".002"))
+        with pytest.raises(ValueError):
+            await reconcile_charge(db, pending, Decimal(".002"), scope=(2, ids[3]))
+        await reconcile_charge(db, pending, Decimal(".002"), scope=(3, ids[3]))
         with pytest.raises(ValueError):
             await reconcile_charge(db, pending, Decimal(".002"))
         assert await autorun.ready(db) == []
