@@ -449,3 +449,34 @@ it("requires explicit consent to propose changes to approved requirements", asyn
     }),
   );
 });
+
+it.each([200, 503])(
+  "shows a waiting message until generation settles with %i",
+  async (status) => {
+    const { send, user } = open({
+      ...draft,
+      discussion: true,
+      revision: null,
+      tickets: [],
+      status: null,
+    });
+    const button = await screen.findByText("Generate plan from conversation");
+    let finish!: (response: Response) => void;
+    send.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await user.click(button);
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Generating plan… Please wait.",
+    );
+    expect(button).toBeDisabled();
+    finish(Response.json({ detail: "provider_timeout" }, { status }));
+    expect(
+      await screen.findByText("Generate plan from conversation"),
+    ).toBeEnabled();
+    expect(screen.queryByText(/Generating plan…/)).not.toBeInTheDocument();
+  },
+);

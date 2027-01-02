@@ -96,6 +96,8 @@ const managerErrors: Record<string, string> = {
   cost_unknown:
     "OpenRouter returned no confirmed cost. Check provider activity before retrying.",
 };
+type Pending = Action | "recover" | "redesign" | null;
+
 type Action =
   | "sync"
   | "browser"
@@ -117,7 +119,8 @@ export default function Planning({
 }: Props) {
   const base = "projects/" + project.id;
   const [generation, reload] = useState(0);
-  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<Pending>(null);
+  const busy = pending !== null;
   const [conflict, setConflict] = useState(false);
   const [error, setError] = useState("");
   const key = useRef({ data: "", id: "" });
@@ -141,7 +144,7 @@ export default function Planning({
     }
   }
   async function recoverDiscussion() {
-    setBusy(true);
+    setPending("recover");
     try {
       await api(base + "/discussion/recover", {
         method: "POST",
@@ -156,7 +159,7 @@ export default function Planning({
           "Could not clear this request. Reload the conversation and check its status.",
         );
     } finally {
-      setBusy(false);
+      setPending(null);
     }
   }
   async function command(
@@ -166,7 +169,11 @@ export default function Planning({
     payload: object,
   ) {
     if (busy || conflict || query.isError) return;
-    setBusy(true);
+    setPending(
+      action === "generate" && "keep_tickets" in payload && payload.keep_tickets
+        ? "redesign"
+        : action,
+    );
     setError("");
     const path =
       base +
@@ -248,7 +255,7 @@ export default function Planning({
                 : "Could not confirm the change. Retry or reload the plan.",
         );
     } finally {
-      setBusy(false);
+      setPending(null);
     }
   }
   return (
@@ -286,6 +293,7 @@ export default function Planning({
           setMessage={setMessage}
           data={query.data}
           busy={busy || query.isError}
+          pending={pending}
           conflict={conflict}
           refresh={refresh}
           command={command}
@@ -300,12 +308,14 @@ function Review({
   setMessage,
   data,
   busy,
+  pending,
   conflict,
   refresh,
   command,
 }: Composer & {
   data: View;
   busy: boolean;
+  pending: Pending;
   conflict: boolean;
   refresh: () => Promise<void>;
   command: (a: Action, v: number, r: number | null, p: object) => Promise<void>;
@@ -533,7 +543,11 @@ function Review({
                 }}
               >
                 <ClipboardList aria-hidden="true" />
-                Generate plan from conversation
+                {pending === "generate" ? (
+                  <span role="status">Generating plan… Please wait.</span>
+                ) : (
+                  "Generate plan from conversation"
+                )}
               </button>
             )}
           </form>
@@ -642,8 +656,12 @@ function Review({
                           act("generate", { keep_tickets: true });
                       }}
                     >
-                      {" "}
-                      <ClipboardList /> Design remaining tickets{" "}
+                      <ClipboardList aria-hidden="true" />
+                      {pending === "redesign" ? (
+                        <span role="status">Generating plan… Please wait.</span>
+                      ) : (
+                        "Design remaining tickets"
+                      )}
                     </button>
                   )}
                   {view.publication === "paused" && (
@@ -839,7 +857,9 @@ function Review({
                 })}
                 {view.updates ? (
                   <button className="primary" onClick={() => act("sync")}>
-                    {busy ? "Syncing…" : "Approve changes and sync GitHub"}
+                    {pending === "sync"
+                      ? "Syncing…"
+                      : "Approve changes and sync GitHub"}
                   </button>
                 ) : editing ? (
                   <div className="actions">
