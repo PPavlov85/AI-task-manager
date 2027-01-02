@@ -1,5 +1,6 @@
 """One constrained model request, with no executable tools or automatic retries."""
 
+import json
 import os
 from dataclasses import replace
 from decimal import Decimal
@@ -15,7 +16,7 @@ from pydantic_ai.providers.openrouter import OpenRouterProvider
 
 from task_manager.adapters.agents.context import RoleGateway
 from task_manager.adapters.agents.openrouter import BASE
-from task_manager.application.context import Context, Usage
+from task_manager.application.context import Context, Usage, safe
 from task_manager.application.contracts import Contract
 
 
@@ -53,6 +54,135 @@ class Assessment(Contract):
     findings: str
 
 
+class InvalidReview(Contract):
+    reason: Literal["qa_length", "qa_format"]
+
+
+async def review(client: http.AsyncClient, context: Context) -> tuple[Usage, Contract]:
+    """Collect billing evidence before interpreting an untrusted verdict."""
+    headers = {"Authorization": "Bearer " + os.environ["OPENROUTER_API_KEY"]}
+    options = context.generation.qa
+    capabilities: set[str] = set()
+    try:
+        catalog = (
+            (await client.get(BASE + "/models/user", headers=headers, timeout=10))
+            .raise_for_status()
+            .json()["data"]
+        )
+        capabilities = next(
+            (
+                set(m.get("supported_parameters") or [])
+                for m in catalog
+                if m["id"] == context.model
+            ),
+            set(),
+        )
+    except (http.HTTPError, ValueError, TypeError, KeyError, AttributeError):
+        # The existing connected worker protocol requires tools and tool_choice.
+        pass
+    payload = json.loads(context.payload)
+    ticket = json.loads(payload["ticket"])
+    ticket.pop("files", None)  # Original checkout excerpts predate the candidate.
+    # Check evidence may include truncated diagnostics. Keep it as screened text.
+    ticket.pop("findings", None)
+    payload["ticket"] = ticket
+    head = payload["workspace"]["candidate"]
+    schema = Assessment.model_json_schema()
+    schema["properties"]["candidate"]["enum"] = [head]
+    body: dict[str, Any] = {
+        "model": context.model,
+        "max_tokens": options.max_tokens,
+        "stream": False,
+        "provider": {
+            "data_collection": "deny",
+            "require_parameters": True,
+            "allow_fallbacks": False,
+        },
+        "usage": {"include": True},
+        "messages": [
+            {"role": "system", "content": context.instructions},
+            {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+        ],
+    }
+    if options.effort != "auto" and "reasoning" in capabilities:
+        body["reasoning"] = {"effort": options.effort}
+    native = {"response_format", "structured_outputs"} <= capabilities
+    if native:
+        body["response_format"] = {
+            "type": "json_schema",
+            "json_schema": {"name": "assessment", "strict": True, "schema": schema},
+        }
+    else:
+        body["tools"] = [
+            {
+                "type": "function",
+                "function": {"name": "assessment", "parameters": schema},
+            }
+        ]
+        body["tool_choice"] = {"type": "function", "function": {"name": "assessment"}}
+    start = monotonic()
+    response = await client.post(BASE + "/chat/completions", headers=headers, json=body)
+    response.raise_for_status()
+    data = response.json()
+    stats = data.get("usage") or {}
+    amount = stats.get("cost")
+    cost = (
+        Decimal(str(amount))
+        if type(amount) in (float, int) and not stats.get("is_byok")
+        else None
+    )
+    if cost is not None and (not cost.is_finite() or cost < 0):
+        cost = None
+    choices = data.get("choices")
+    choice = (
+        choices[0]
+        if isinstance(choices, list)
+        and len(choices) == 1
+        and isinstance(choices[0], dict)
+        else {}
+    )
+    finish = choice.get("finish_reason")
+    details = stats.get("completion_tokens_details")
+    reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
+    usage = Usage(
+        "qa",
+        context.model,
+        stats.get("prompt_tokens"),
+        stats.get("completion_tokens"),
+        cost,
+        int((monotonic() - start) * 1000),
+        0,
+        data.get("id"),
+        finish
+        if finish in ("length", "stop", "tool_calls", "content_filter", "error")
+        else None,
+        reasoning if type(reasoning) is int and reasoning >= 0 else None,
+    )
+    if finish == "length":
+        return usage, InvalidReview(reason="qa_length")
+    try:
+        if finish not in ("stop", "tool_calls"):
+            raise ValueError
+        message = choice["message"]
+        if native:
+            raw = message["content"]
+        else:
+            (call,) = message["tool_calls"]
+            if call["function"]["name"] != "assessment":
+                raise ValueError
+            raw = call["function"]["arguments"]
+        result = Assessment.model_validate_json(raw)
+        if (
+            result.candidate != head
+            or len(result.findings) > 1024
+            or not safe(result.findings).strip()
+        ):
+            raise ValueError
+        return usage, result
+    except (KeyError, TypeError, ValueError):
+        return usage, InvalidReview(reason="qa_format")
+
+
 async def generate(
     context: Context, *, transport: http.AsyncBaseTransport | None = None
 ) -> tuple[Usage, Contract]:
@@ -76,11 +206,25 @@ async def generate(
 
     async with http.AsyncClient(
         transport=transport,
-        event_hooks={"response": [capture]},
+        event_hooks={"response": [capture]} if context.role != "qa" else {},
         trust_env=False,
         follow_redirects=False,
         timeout=45,
     ) as client:
+        if context.role == "qa":
+            return await review(client, context)
+        options = context.generation.options(context.role)
+        settings = OpenRouterModelSettings(
+            max_tokens=options.max_tokens,
+            openrouter_usage={"include": True},
+            openrouter_provider={
+                "require_parameters": True,
+                "allow_fallbacks": False,
+                "data_collection": "deny",
+            },
+        )
+        if options.effort != "auto":
+            settings["openrouter_reasoning"] = {"effort": options.effort}
         sdk = AsyncOpenAI(
             api_key=os.environ["OPENROUTER_API_KEY"],
             base_url=BASE,
@@ -90,14 +234,7 @@ async def generate(
         model = OpenRouterModel(
             context.model,
             provider=OpenRouterProvider(openai_client=sdk),
-            settings=OpenRouterModelSettings(
-                openrouter_usage={"include": True},
-                openrouter_provider={
-                    "require_parameters": True,
-                    "allow_fallbacks": False,
-                    "data_collection": "deny",
-                },
-            ),
+            settings=settings,
         )
         paths = context.edit_paths if context.role == "developer" else ()
         try:
@@ -105,7 +242,6 @@ async def generate(
                 {context.model: model},
                 {
                     "developer": edit_schema(paths),
-                    "qa": Assessment,
                     "architect": Direction,
                     "manager": Direction,
                 },

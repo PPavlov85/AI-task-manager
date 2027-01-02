@@ -5,6 +5,7 @@ import os
 import secrets
 import time
 from collections.abc import AsyncIterator
+from decimal import Decimal
 from pathlib import Path as FilePath
 from typing import Annotated, Any, Literal
 
@@ -29,6 +30,7 @@ from task_manager.adapters.postgres import (
     worker_settings,
 )
 from task_manager.adapters.postgres.discussion import Discuss, discuss, recover
+from task_manager.adapters.postgres.limits import reconcile_charge
 from task_manager.adapters.postgres.planning import (
     approve_updates,
     choose_interface,
@@ -45,6 +47,7 @@ from task_manager.adapters.postgres.projects import (
 from task_manager.application.architecture import Architecture
 from task_manager.application.context import Gateway
 from task_manager.application.contracts import Brief, Ticket
+from task_manager.application.generation import GenerationSettings
 from task_manager.application.planning import (
     DiscussionDenied,
     Edit,
@@ -69,6 +72,12 @@ ModelId = Annotated[
 Key = Annotated[
     str, Header(alias="Idempotency-Key", pattern=r"^[a-zA-Z0-9._-]{1,128}$")
 ]
+
+
+class VerifiedCharge(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    invocation: int = Field(gt=0, le=MAX_ID)
+    amount: str = Field(pattern=r"^[0-9]{1,8}(\.[0-9]{1,12})?$")
 
 
 class Models(BaseModel):
@@ -108,6 +117,7 @@ class SettingsCommand(BaseModel):
     )
     board_id: str = Field(max_length=128, pattern=r"^PVT_[a-zA-Z0-9_-]+$")
     models: Models
+    generation: GenerationSettings | None = None
     merge_mode: Literal["manual", "automatic"] = "manual"
 
     @field_validator("target_branch")
@@ -137,6 +147,7 @@ class Project(BaseModel):
     target_branch: str
     board_id: str | None
     models: dict[str, str]
+    generation: GenerationSettings = Field(default_factory=GenerationSettings)
     merge_mode: str
     spending_cents: int = 0
     github: GitHubTarget | None = None
@@ -353,6 +364,18 @@ def create_app(
     @app.get(base + "/monitor", response_model=monitor.Monitor)
     async def execution_status(project_id: ProjectId) -> dict[str, Any]:
         return await monitor.snapshot(db, project_id)
+
+    @app.post(base + "/runs/{run_id}/charge")
+    async def record_charge(
+        project_id: ProjectId, run_id: ProjectId, body: VerifiedCharge
+    ) -> dict[str, bool]:
+        try:
+            await reconcile_charge(
+                db, body.invocation, Decimal(body.amount), scope=(project_id, run_id)
+            )
+        except ValueError as exc:
+            raise Conflict from exc
+        return {"recorded": True}
 
     @app.post(base + "/runs/{run_id}/actions")
     async def run_action(

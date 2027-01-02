@@ -295,6 +295,39 @@ export default function Monitor({
       project.github.owner +
       "/" +
       project.github.repository;
+  async function recordCharge(amount: string) {
+    if (!r || !requestInfo || pending.current || !ready.current) return;
+    if (
+      !window.confirm(
+        "Record $" +
+          amount +
+          " for request #" +
+          requestInfo.invocation +
+          "? This updates project spending and leaves execution paused.",
+      )
+    )
+      return;
+    pending.current = true;
+    setBusy(true);
+    setNotice("");
+    try {
+      await api(path + "/runs/" + r.id + "/charge", {
+        method: "POST",
+        headers: { "X-CSRF-Token": csrf, "Content-Type": "application/json" },
+        body: JSON.stringify({ invocation: requestInfo.invocation, amount }),
+      });
+    } catch (e) {
+      if (e instanceof Failure && e.status === 401) logout.current();
+      else
+        setNotice(
+          "Could not confirm the charge. Check the amount and refresh execution.",
+        );
+    } finally {
+      refresh.current();
+      pending.current = false;
+      setBusy(false);
+    }
+  }
   async function resumeBudget(version: string) {
     if (!ready.current || pending.current) return;
     pending.current = true;
@@ -558,23 +591,54 @@ export default function Monitor({
                         and verify the charge.
                       </li>
                       <li>
-                        Have the worker operator reconcile invocation{" "}
-                        {requestInfo.invocation} with the verified USD amount.
-                        Use zero only for a confirmed zero charge.
+                        Record the exact USD charge below. Use zero only if the
+                        provider confirms no charge.
                       </li>
                       <li>
-                        Check Settings → Test models. This attempt uses a saved
-                        model selection. An unavailable model requires updating
-                        the worker policy and starting a fresh attempt with a
-                        supported model.
+                        Review your role settings before choosing Resolve and
+                        resume. This can start another paid request.
                       </li>
                     </ol>
+                    <form
+                      key={requestInfo.invocation}
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void recordCharge(
+                          String(
+                            new FormData(event.currentTarget).get("charge"),
+                          ).trim(),
+                        );
+                      }}
+                    >
+                      <label>
+                        Verified charge (USD)
+                        <input
+                          required
+                          inputMode="decimal"
+                          name="charge"
+                          pattern="[0-9]{1,8}([.][0-9]{1,12})?"
+                          placeholder="Enter exact amount"
+                        />
+                      </label>
+                      <button disabled={!fresh || busy} type="submit">
+                        Record verified charge
+                      </button>
+                    </form>
                   </div>
                 )}
                 {r.reason === "budget" && (
                   <p role="alert">
                     Review Spending threshold (USD) in Settings. Once funds are
                     available, choose Resume execution.
+                  </p>
+                )}
+                {(r.reason === "qa_length" || r.reason === "qa_format") && (
+                  <p role="alert">
+                    {r.reason === "qa_length"
+                      ? "QA reached its output limit."
+                      : "QA did not return a valid verdict for this commit."}{" "}
+                    The cost was recorded. Review QA settings, then choose
+                    Resolve and resume to retry this commit.
                   </p>
                 )}
                 {r.reason === "no_changes" && (

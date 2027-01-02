@@ -1,5 +1,7 @@
 """Load role inputs and persist provenance in short transactions."""
 
+from dataclasses import replace
+
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -17,6 +19,7 @@ from task_manager.application.context import (
     selected,
     versions,
 )
+from task_manager.application.generation import GenerationSettings
 
 
 class ContextStore:
@@ -30,7 +33,7 @@ class ContextStore:
             row = (
                 await conn.execute(
                     text("""
-                SELECT r.workflow_version,r.revision,r.ticket_id,r.context_snapshot,p.models,p.role_policy,
+                SELECT r.workflow_version,r.revision,r.ticket_id,r.context_snapshot,p.models,p.role_policy,p.generation,
                        t.description,t.acceptance_criteria,t.decisions,t.selected_files
                 FROM ticket_runs r JOIN projects p ON p.id=r.project_id
                 JOIN tickets t USING(project_id, revision, ticket_id)
@@ -126,6 +129,9 @@ class ContextStore:
                 findings,
                 checks,
                 remote=remote,
+            )
+            context = replace(
+                context, generation=GenerationSettings.model_validate(row.generation)
             )
             invocation = await conn.scalar(
                 text("""

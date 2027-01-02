@@ -144,6 +144,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/runs/{run_id}/charge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Record Charge */
+        post: operations["record_charge_api_v1_projects__project_id__runs__run_id__charge_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/runs/{run_id}/actions": {
         parameters: {
             query?: never;
@@ -493,6 +510,42 @@ export interface components {
              */
             revise_requirements: boolean;
         };
+        /** GenerationSettings */
+        GenerationSettings: {
+            /**
+             * @default {
+             *       "max_tokens": 2048,
+             *       "effort": "auto"
+             *     }
+             */
+            manager: components["schemas"]["RoleOptions"];
+            /**
+             * @default {
+             *       "max_tokens": 16384,
+             *       "effort": "auto"
+             *     }
+             */
+            architect: components["schemas"]["RoleOptions"];
+            /**
+             * @default {
+             *       "max_tokens": 12288,
+             *       "effort": "auto"
+             *     }
+             */
+            developer: components["schemas"]["RoleOptions"];
+            /**
+             * @default {
+             *       "max_tokens": 4096,
+             *       "effort": "low"
+             *     }
+             */
+            qa: components["schemas"]["RoleOptions"];
+            /**
+             * Retry Qa
+             * @default true
+             */
+            retry_qa: boolean;
+        };
         /** GitHubTarget */
         GitHubTarget: {
             /** Owner */
@@ -658,6 +711,7 @@ export interface components {
             models: {
                 [key: string]: string;
             };
+            generation?: components["schemas"]["GenerationSettings"];
             /** Merge Mode */
             merge_mode: string;
             /**
@@ -694,6 +748,7 @@ export interface components {
             /** Board Id */
             board_id: string;
             models: components["schemas"]["Models"];
+            generation?: components["schemas"]["GenerationSettings"] | null;
             /**
              * Merge Mode
              * @default manual
@@ -722,6 +777,17 @@ export interface components {
             issue_number: number | null;
             /** Published */
             published: boolean;
+        };
+        /** RoleOptions */
+        RoleOptions: {
+            /** Max Tokens */
+            max_tokens: number;
+            /**
+             * Effort
+             * @default auto
+             * @enum {string}
+             */
+            effort: "auto" | "low" | "medium" | "high";
         };
         /** RunView */
         RunView: {
@@ -798,6 +864,7 @@ export interface components {
             /** Board Id */
             board_id: string;
             models: components["schemas"]["Models"];
+            generation?: components["schemas"]["GenerationSettings"] | null;
             /**
              * Merge Mode
              * @default manual
@@ -897,6 +964,13 @@ export interface components {
             board_id: string;
             /** Gaps */
             gaps: string[];
+        };
+        /** VerifiedCharge */
+        VerifiedCharge: {
+            /** Invocation */
+            invocation: number;
+            /** Amount */
+            amount: string;
         };
         /** Version */
         Version: {
@@ -1256,6 +1330,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Monitor"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    record_charge_api_v1_projects__project_id__runs__run_id__charge_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: number;
+                run_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VerifiedCharge"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: boolean;
+                    };
                 };
             };
             /** @description Validation Error */

@@ -13,6 +13,7 @@ from task_manager.adapters.github.architect import sources
 from task_manager.adapters.github.board_issues import count_issues
 from task_manager.application.architecture import WEB_PACKAGES, TaskDesign
 from task_manager.application.context import MAX_BYTES, Usage, encode
+from task_manager.application.generation import GenerationSettings, RoleOptions
 from task_manager.application.planning import DiscussionDenied
 
 PLAN_PROMPT = """You are the project Architect. The Manager's conversation is your brief.
@@ -180,6 +181,10 @@ class Manager:
         if generate and not context.get("planning_model"):
             raise DiscussionDenied("architect_model")
         model = context.pop("planning_model", self.model)
+        options = RoleOptions.model_validate(
+            context.pop("generation_options", None)
+            or GenerationSettings().options(role)
+        )
         if generate:
             if context.get("keep_tickets"):
                 context["design_template"] = {
@@ -254,6 +259,12 @@ class Manager:
                 "chat/completions",
                 json={
                     "model": model,
+                    "max_tokens": options.max_tokens,
+                    **(
+                        {"reasoning": {"effort": options.effort}}
+                        if options.effort != "auto"
+                        else {}
+                    ),
                     **({"response_format": response_format} if generate else {}),
                     "provider": {
                         "data_collection": "deny",
@@ -294,6 +305,7 @@ class Manager:
                 int((monotonic() - start) * 1000),
                 0,
                 data.get("id"),
+                data["choices"][0].get("finish_reason"),
             )
 
 

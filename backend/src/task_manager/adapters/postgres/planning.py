@@ -51,7 +51,7 @@ async def workspace(db: AsyncEngine, project: int) -> dict[str, Any]:
                      AS design_blocked,
                    EXISTS(SELECT FROM ticket_runs WHERE project_id=p.id AND released_at IS NULL AND corrections>0)
                      AS redesign_only,
-                   p.version,p.github,p.board_id,p.repository_id,p.models,p.target_branch,r.architecture,
+                   p.version,p.github,p.board_id,p.repository_id,p.models,p.generation,p.target_branch,r.architecture,
                    (SELECT stopped='ticket_review' FROM worker_limits WHERE project_id=p.id) review_pending,
                    p.role_policy->'files' AS files,
                    (p.role_policy ? 'calculator_options') AS needs_interface,coalesce(m.turns,'[]') turns,

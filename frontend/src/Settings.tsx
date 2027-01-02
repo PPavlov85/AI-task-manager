@@ -60,6 +60,15 @@ export default function Settings({
     developer: project?.models.developer ?? models[0],
     qa: project?.models.qa ?? models[2],
   });
+  const [generation, setGeneration] = useState<Schema["GenerationSettings"]>(
+    project?.generation ?? {
+      manager: { max_tokens: 2048, effort: "auto" },
+      architect: { max_tokens: 16384, effort: "auto" },
+      developer: { max_tokens: 12288, effort: "auto" },
+      qa: { max_tokens: 4096, effort: "low" },
+      retry_qa: true,
+    },
+  );
   const [results, setResults] = useState<Record<string, string>>({});
   const [testing, setTesting] = useState(false);
   async function checkChoices() {
@@ -198,11 +207,23 @@ export default function Settings({
         Object.values(choices).some((m) => !/^([\w.-]+)\/([\w.:-]+)$/.test(m))
       )
         return setError("Use provider/model for each model ID.");
+      if (
+        roles.some(
+          (role) =>
+            !Number.isInteger(generation[role].max_tokens) ||
+            generation[role].max_tokens < 256 ||
+            generation[role].max_tokens > 65536,
+        )
+      )
+        return setError(
+          "Enter a whole number from 256 to 65,536 for each role’s maximum output tokens.",
+        );
       const settings: Schema["SettingsCommand"] = {
         github,
         board_id: verified.board_id,
         target_branch: branch,
         models: choices,
+        generation,
         merge_mode: auto && eligible ? "automatic" : "manual",
         expected_version: project?.version ?? 0,
         spending_cents: Math.round(Number(budget) * 100),
@@ -328,34 +349,103 @@ export default function Settings({
               <Layers3 />
               Agent models
             </h2>
-            <div className="grid">
-              {roles.map((role) => (
-                <label key={role}>
-                  {role === "qa" ? "QA" : role[0].toUpperCase() + role.slice(1)}
-                  <input
-                    list="models"
-                    value={choices[role]}
-                    onChange={(e) => {
-                      setResults({});
-                      setChoices({ ...choices, [role]: e.target.value });
-                    }}
-                  />
-                  {results[role] && (
-                    <small
-                      role="status"
-                      style={{
-                        color:
-                          results[role] === "available" ? "#087553" : "#b42318",
-                      }}
-                    >
-                      {results[role] === "invalid"
-                        ? "Enter a valid provider/model ID."
-                        : modelResults[results[role]]}
-                    </small>
-                  )}
-                </label>
-              ))}
+            <p className="modelHint">
+              Maximum output tokens apply to each request, including reasoning
+              tokens. Auto uses the provider’s default reasoning effort.
+            </p>
+            <div className="roleSettings">
+              {roles.map((role) => {
+                const title =
+                  role === "qa" ? "QA" : role[0].toUpperCase() + role.slice(1);
+                const options = generation[role];
+                return (
+                  <div key={role} className="roleFields">
+                    <label>
+                      {title}
+                      <input
+                        list="models"
+                        value={choices[role]}
+                        onChange={(e) => {
+                          setResults({});
+                          setChoices({ ...choices, [role]: e.target.value });
+                        }}
+                      />
+                    </label>
+                    <label>
+                      Max output tokens
+                      <input
+                        type="number"
+                        aria-label={title + " max output tokens"}
+                        min={256}
+                        max={65536}
+                        step={1}
+                        value={options.max_tokens || ""}
+                        onChange={(e) =>
+                          setGeneration({
+                            ...generation,
+                            [role]: {
+                              ...options,
+                              max_tokens: Number(e.target.value),
+                            },
+                          })
+                        }
+                      />
+                    </label>
+                    <label>
+                      Reasoning
+                      <select
+                        aria-label={title + " reasoning"}
+                        value={options.effort}
+                        onChange={(e) =>
+                          setGeneration({
+                            ...generation,
+                            [role]: {
+                              ...options,
+                              effort: e.target
+                                .value as Schema["RoleOptions"]["effort"],
+                            },
+                          })
+                        }
+                      >
+                        <option value="auto">Auto</option>
+                        <option value="low">Low</option>
+                        <option value="medium">Medium</option>
+                        <option value="high">High</option>
+                      </select>
+                    </label>
+                    {results[role] && (
+                      <small
+                        role="status"
+                        style={{
+                          color:
+                            results[role] === "available"
+                              ? "#087553"
+                              : "#b42318",
+                        }}
+                      >
+                        {results[role] === "invalid"
+                          ? "Enter a valid provider/model ID."
+                          : modelResults[results[role]]}
+                      </small>
+                    )}
+                  </div>
+                );
+              })}
             </div>
+            <label className="qaRetry">
+              <input
+                type="checkbox"
+                checked={generation.retry_qa}
+                onChange={(e) =>
+                  setGeneration({ ...generation, retry_qa: e.target.checked })
+                }
+              />
+              Retry incomplete QA replies once
+            </label>
+            <p className="modelHint">
+              A retry can incur a second charge. It runs only after the first
+              cost is recorded and spending is checked again.
+            </p>
             <datalist id="models">
               {models.map((m) => (
                 <option value={m} key={m} />

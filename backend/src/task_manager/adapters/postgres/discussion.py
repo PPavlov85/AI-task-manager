@@ -194,6 +194,7 @@ async def discuss(
             "target_branch": view["target_branch"],
             "repository_id": view["repository_id"],
             "generate_plan": generate,
+            "generation_options": view.get("generation", {}).get(role),
             "revise_requirements": isinstance(body, Generation)
             and body.revise_requirements
             and not body.keep_tickets,
@@ -391,6 +392,8 @@ async def save_reply(
     failure = None
     if u.cost_usd is None:
         failure = "cost_unknown"
+    elif u.finish_reason == "length":
+        failure = "generation_length"
     elif not isinstance(answer, str) or not answer.strip():
         failure = "provider_empty"
     else:

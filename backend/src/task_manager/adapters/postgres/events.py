@@ -32,6 +32,8 @@ REASONS = frozenset(
         "correction_exhausted",
         "needs_decision",
         "review_unavailable",
+        "qa_length",
+        "qa_format",
         "drift",
         "infrastructure",
         "no_changes",

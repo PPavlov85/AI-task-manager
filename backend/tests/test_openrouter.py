@@ -241,6 +241,10 @@ def test_worker_inference(
         assert data["provider"]["allow_fallbacks"] is False
         assert data["provider"]["require_parameters"] is True
         assert len(data["tools"]) == 1
+        assert data.get("max_tokens", data.get("max_completion_tokens")) == {
+            "architect": 16384,
+            "manager": 2048,
+        }.get(case, 12288)
         args = {"path": "a.py", "replacement": "a=1"}
         if case in ("architect", "manager"):
             assert set(data["tools"][0]["function"]["parameters"]["required"]) == {
@@ -327,3 +331,94 @@ def test_worker_inference(
     else:
         assert answer == Edit(path="a.py", replacement="a=1")
     assert usage.cost_usd == (None if price is None else Decimal(str(price)))
+
+
+@pytest.mark.parametrize(
+    "case", ["success", "length", "wrong_head", "invalid", "unknown_charge", "tool"]
+)
+def test_bounded_review(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    import asyncio
+
+    from task_manager.application.context import Context
+    from task_manager.worker.roles import Assessment, InvalidReview, generate
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", KEY.get_secret_value())
+    head = "a" * 40
+    payload = json.dumps(
+        {
+            "ticket": json.dumps(
+                {"files": {"server.js": "STALE"}, "checks": ["passed"]}
+            ),
+            "workspace": {"candidate": head, "diff": {"server.js": "current"}},
+        }
+    )
+    ctx = Context("qa", "mock/qa", "Review", payload, (), "p", "v")
+
+    def reply(request: http.Request) -> http.Response:
+        if request.method == "GET":
+            features = (
+                ["tools", "tool_choice"]
+                if case == "tool"
+                else ["structured_outputs", "response_format", "reasoning"]
+            )
+            return http.Response(
+                200,
+                json={"data": [{"id": "mock/qa", "supported_parameters": features}]},
+            )
+        body = json.loads(request.content)
+        assert body["stream"] is False and body["max_tokens"] == 4096
+        assert (
+            body["provider"]["data_collection"] == "deny"
+            and not body["provider"]["allow_fallbacks"]
+        )
+        assert "STALE" not in body["messages"][1]["content"]
+        answer = json.dumps(
+            {
+                "candidate": head if case != "wrong_head" else "b" * 40,
+                "verdict": "accept",
+                "findings": "All checks pass.",
+            }
+        )
+        message: dict[str, Any] = {
+            "content": answer if case != "invalid" else "bad json"
+        }
+        finish = "length" if case == "length" else "stop"
+        if case == "tool":
+            assert (
+                "reasoning" not in body
+                and body["tool_choice"]["function"]["name"] == "assessment"
+            )
+            message = {
+                "tool_calls": [
+                    {"function": {"name": "assessment", "arguments": answer}}
+                ]
+            }
+            finish = "tool_calls"
+        else:
+            assert body["reasoning"] == {"effort": "low"}
+            schema = body["response_format"]["json_schema"]
+            assert schema["strict"] and schema["schema"]["properties"]["candidate"][
+                "enum"
+            ] == [head]
+        return http.Response(
+            200,
+            json={
+                "id": "gen-test",
+                "usage": {
+                    "cost": None if case == "unknown_charge" else 0.023,
+                    "prompt_tokens": 50,
+                    "completion_tokens": 120,
+                    "completion_tokens_details": {"reasoning_tokens": 17},
+                },
+                "choices": [{"finish_reason": finish, "message": message}],
+            },
+        )
+
+    usage, result = asyncio.run(generate(ctx, transport=http.MockTransport(reply)))
+    assert usage.reasoning_tokens == 17 and usage.request_id == "gen-test"
+    assert usage.cost_usd == (None if case == "unknown_charge" else Decimal(".023"))
+    if case in ("length", "wrong_head", "invalid"):
+        assert isinstance(result, InvalidReview)
+        assert result.reason == ("qa_length" if case == "length" else "qa_format")
+    else:
+        assert isinstance(result, Assessment) and result.candidate == head

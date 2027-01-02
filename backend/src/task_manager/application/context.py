@@ -4,7 +4,7 @@ import base64
 import binascii
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import PurePosixPath
@@ -17,6 +17,7 @@ from task_manager.application.contracts import (
     PlanRevision,
     Review,
 )
+from task_manager.application.generation import GenerationSettings
 
 PROMPTS = {
     "manager": "Turn the owner's message into a goal and requirements.",
@@ -112,6 +113,7 @@ class Context:
     prompt_version: str
     policy_version: str
     edit_paths: tuple[str, ...] = ()
+    generation: GenerationSettings = field(default_factory=GenerationSettings)
 
     def authorize(self, tool: str) -> None:
         if tool not in TOOLS[self.role] or tool not in self.tools:
@@ -216,6 +218,8 @@ class Usage:
     elapsed_ms: int
     retries: int
     request_id: str | None
+    finish_reason: str | None = None
+    reasoning_tokens: int | None = None
 
 
 class Store(Protocol):

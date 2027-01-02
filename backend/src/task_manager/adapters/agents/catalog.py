@@ -50,6 +50,10 @@ async def check_models(
         )
         if model not in catalog:
             results[role] = "unavailable"
+        elif (
+            role == "qa" and {"response_format", "structured_outputs"} <= catalog[model]
+        ):
+            results[role] = "available"
         elif not required <= catalog[model]:
             results[role] = (
                 "missing_format"

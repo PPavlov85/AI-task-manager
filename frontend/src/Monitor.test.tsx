@@ -371,3 +371,41 @@ it("shows total active time, separate activity and a same-commit retry", async (
     }),
   );
 });
+
+it("records a verified charge separately from resuming", async () => {
+  vi.stubGlobal(
+    "confirm",
+    vi.fn(() => true),
+  );
+  const { fetch } = setup({
+    ...snapshot,
+    run: {
+      ...run,
+      state: "paused",
+      reason: "uncertain",
+      recovery_hold: true,
+      resumable: true,
+      pending_request: {
+        role: "qa",
+        model: "test/qa",
+        invocation: 38,
+        created: "2026-01-01",
+        failure: "invalid_response",
+      },
+    },
+  });
+  await userEvent.type(
+    await screen.findByLabelText("Verified charge (USD)"),
+    "0.012345",
+  );
+  await userEvent.click(screen.getByText("Record verified charge"));
+  expect(fetch).toHaveBeenCalledWith(
+    "/api/v1/projects/1/runs/7/charge",
+    expect.objectContaining({
+      body: JSON.stringify({ invocation: 38, amount: "0.012345" }),
+    }),
+  );
+  expect(fetch.mock.calls.some(([url]) => url.endsWith("/actions"))).toBe(
+    false,
+  );
+});
