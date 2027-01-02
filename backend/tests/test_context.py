@@ -118,3 +118,19 @@ def test_access_only_narrows_and_version_drift_stops() -> None:
     s.prompt_version = "old"
     with pytest.raises(ValueError, match="version"):
         build(r, s, current, [], [], [], remote=False)
+
+
+@pytest.mark.parametrize("role", ["developer", "qa", "architect", "manager"])
+def test_remote_grants_follow_role_not_model(role: str) -> None:
+    s = snapshot()
+    s.models[role] = "provider/new-model:free"
+    s.policy["remote_roles"] = [role]
+    request = Request(1, 1, 1, role)
+    assert build(request, s, s.policy, [], [], [], remote=True).model == s.models[role]
+    other = "qa" if role == "developer" else "developer"
+    revoked = {**s.policy, "remote_roles": [other], "remote_models": [s.models[role]]}
+    with pytest.raises(PermissionError):
+        build(request, s, revoked, [], [], [], remote=True)
+    s.models[other] = s.models[role]
+    with pytest.raises(PermissionError):
+        build(replace(request, role=other), s, revoked, [], [], [], remote=True)

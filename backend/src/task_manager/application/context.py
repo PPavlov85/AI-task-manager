@@ -134,6 +134,16 @@ def versions() -> tuple[str, str]:
     return digest(encode(PROMPTS)), digest(encode(TOOLS))
 
 
+def permits_remote(policy: dict[str, list[str]], role: str, model: str) -> bool:
+    """Role grants replace legacy model grants only after explicit enrollment."""
+    if role not in PROMPTS or not model:
+        return False
+    if "remote_roles" in policy:
+        roles = policy["remote_roles"]
+        return isinstance(roles, list) and role in roles
+    return model in policy.get("remote_models", [])
+
+
 def build(
     request: Request,
     snapshot: Snapshot,
@@ -162,7 +172,10 @@ def build(
     def permits(key: str, item: str) -> bool:
         return item in snapshot.policy.get(key, []) and item in current.get(key, [])
 
-    if remote and not permits("remote_models", model):
+    if remote and not (
+        permits_remote(snapshot.policy, role, model)
+        and permits_remote(current, role, model)
+    ):
         raise PermissionError("remote inference denied")
     tools = tuple(tool for tool in TOOLS[role] if permits(role, tool))
     data: dict[str, object] = {
