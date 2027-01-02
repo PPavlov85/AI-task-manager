@@ -166,3 +166,39 @@ def test_retire_owned_container() -> None:
             subprocess.run(
                 ["docker", "rm", "-f", cid], capture_output=True, check=False
             )
+
+
+@pytest.mark.docker
+def test_modular_server(repo: Path) -> None:
+    from test_architecture import SERVER
+
+    (repo / "src").mkdir()
+    (repo / "src/app.js").write_bytes(SERVER)
+    (repo / "server.js").write_text("require('./src/app.js')")
+    git(repo, "add", "server.js", "src/app.js")
+    git(repo, "commit", "-m", "modular service")
+    names = frozenset({"server.js", "src/app.js"})
+    assert (
+        registry.check(repo, head(repo), names, "calculator.api", 10).outcome
+        == Outcome.PASSED
+    )
+    with pytest.raises(ValueError, match="scope mismatch"):
+        registry.check(
+            repo, head(repo), names | {"calculator.py"}, "calculator.api", 10
+        )
+
+
+@pytest.mark.docker
+def test_node_static_inputs(repo: Path) -> None:
+    (repo / "index.html").write_text("<p>Test</p>")
+    (repo / "styles.css").write_text("p{color:red}")
+    (repo / "assets.test.js").write_text(
+        "require('node:test')('assets',()=>{ for (const name of ['index.html','styles.css']) require('node:fs').readFileSync(name) })"
+    )
+    git(repo, "add", "index.html", "styles.css", "assets.test.js")
+    git(repo, "commit", "-m", "test assets")
+    names = frozenset({"index.html", "styles.css", "assets.test.js"})
+    assert (
+        registry.check(repo, head(repo), names, "node.test", 10).outcome
+        == Outcome.PASSED
+    )

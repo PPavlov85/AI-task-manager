@@ -687,3 +687,18 @@ In Manager & plan request a React, Vue or TypeScript project. Review the version
 The runtime catalog is limited to React, React DOM, Vue, TypeScript, Day.js and Zod. Adding a dependency requires a controller change to the catalog and lockfile, a review of transitive packages and install hooks, and an isolated test. Repository-supplied install commands, custom compiler configuration and plugins are unsupported.
 
 For a stable working directory, keep your own clone under `~/projects/<repository>/`. Reserve separate disposable clones for the worker. Moving an active worker checkout breaks its recorded path and recovery checks.
+
+### Execution monitoring
+
+Total execution time counts active worker turns across project revisions, including
+checks and provider waits. It excludes time between turns, including owner pauses.
+The display follows the worker's saved elapsed counter and current start time.
+Recent activity scrolls separately from the ticket and shows the latest 100 events.
+
+A worker enrolled by role can use the configured Architect and Manager for review
+when both roles are included in its `remote_roles` list alongside Developer and QA.
+For a blocked review with a commit, restore reviewer access first. **Recheck and
+resume** verifies the same head, retaining the correction count and requiring fresh
+checks and QA. Normal spending and merge settings apply. Calculator service checks
+include approved JavaScript prerequisites. Node tests may also use approved HTML
+and CSS fixtures from the same commit.

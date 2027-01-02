@@ -539,6 +539,16 @@ export interface components {
         };
         /** Monitor */
         Monitor: {
+            /**
+             * Execution Seconds
+             * @default 0
+             */
+            execution_seconds: number;
+            /**
+             * Executing
+             * @default false
+             */
+            executing: boolean;
             completion?: components["schemas"]["Completion"] | null;
             /**
              * Needs Interface

@@ -1,4 +1,11 @@
-import { CircleCheck, GitMerge } from "lucide-react";
+import {
+  Activity,
+  CircleCheck,
+  Clock3,
+  GitMerge,
+  GitCommitHorizontal,
+  RotateCw,
+} from "lucide-react";
 import { modelResults, testModels } from "./modelChecks";
 import { useEffect, useRef, useState } from "react";
 import { api, Failure, type Schema } from "./api";
@@ -116,6 +123,48 @@ function UsageReport({ report }: { report: Schema["Completion"] }) {
         </>
       )}
     </>
+  );
+}
+
+function ExecutionTimer({
+  snapshot,
+  live,
+}: {
+  snapshot?: Snapshot;
+  live: boolean;
+}) {
+  const [offset, setOffset] = useState(0);
+  useEffect(() => {
+    setOffset(0);
+    if (!snapshot?.executing || !live) return;
+    const start = performance.now();
+    const id = window.setInterval(
+      () => setOffset(Math.floor((performance.now() - start) / 1000)),
+      1000,
+    );
+    return () => window.clearInterval(id);
+  }, [snapshot, live]);
+  const seconds = (snapshot?.execution_seconds ?? 0) + offset;
+  const duration = [
+    Math.floor(seconds / 3600),
+    Math.floor(seconds / 60) % 60,
+    seconds % 60,
+  ]
+    .map((n) => String(n).padStart(2, "0"))
+    .join(":");
+  return (
+    <div
+      className="executionClock"
+      title="Total active worker time across all project tickets and revisions. Excludes idle time."
+    >
+      <Clock3 size={18} aria-hidden="true" />
+      <div>
+        Total execution time
+        <b role="timer" aria-label="Total execution time">
+          {snapshot ? duration : "—"}
+        </b>
+      </div>
+    </div>
   );
 }
 
@@ -340,12 +389,21 @@ export default function Monitor({
     ].includes(r.state);
   return (
     <div className="planning monitor">
-      <h1>Execution</h1>
-      <p role="status">
-        {fresh ? "Live" : "Refreshing or disconnected · Actions disabled"} ·
-        Project spend {data ? cost(data.known) : "…"}
-        {data?.unknown ? " · " + data.unknown + " unpriced calls" : ""}
-      </p>
+      <div className="executionHeader">
+        <div>
+          <h1>Execution</h1>
+          <p role="status" className={fresh ? "connected" : ""}>
+            {fresh ? "Live" : "Refreshing or disconnected · Actions disabled"}
+          </p>
+        </div>
+        <div className="executionMetrics">
+          <ExecutionTimer snapshot={data} live={fresh} />
+          <div>
+            Project spend<b>{data ? cost(data.known) : "—"}</b>
+            {data?.unknown ? " · " + data.unknown + " unpriced calls" : ""}
+          </div>
+        </div>
+      </div>
       {notice && <p role="alert">{notice}</p>}
       {data?.budget_version && (
         <button
@@ -426,28 +484,50 @@ export default function Monitor({
               </>
             ) : r ? (
               <>
-                <small>
-                  Revision {r.revision} · Attempt {r.attempt}
-                  {r.attempt > 1 &&
-                    (r.attempt === 5
-                      ? " · Directed repair"
-                      : " · Correction " + (r.attempt - 1) + " of 3")}
-                </small>
-                <h2>
-                  {r.ticket} · {r.description}
+                <div className="ticketMeta">
+                  <span className={"stateTag " + r.state}>
+                    {label(r.state)}
+                  </span>
+                  <span>
+                    Revision {r.revision} · Attempt {r.attempt}
+                    {r.attempt > 1 &&
+                      (r.attempt === 5
+                        ? " · Directed repair"
+                        : " · Correction " + (r.attempt - 1) + " of 3")}
+                  </span>
+                </div>
+                <h2 className="ticketTitle">
+                  {r.ticket} · {(r.description ?? "").split(" — ")[0]}
                 </h2>
-                <strong>{label(r.state)}</strong> ·{" "}
-                {r.role ??
-                  (
-                    {
-                      escalating: "Architect or Manager review",
-                      developing: "developer",
-                      verifying: "checks / QA",
-                      awaiting_merge: "owner",
-                    } as Record<string, string>
-                  )[r.state] ??
-                  "No active role"}
-                {r.reason && <p>Reason · {label(r.reason)}</p>}
+                {r.description?.includes(" — ") && (
+                  <p className="ticketText">
+                    {(r.description ?? "").split(" — ").slice(1).join(" — ")}
+                  </p>
+                )}
+                <div className="ticketMeta">
+                  {r.reason ? (
+                    <span>Reason · {label(r.reason)}</span>
+                  ) : (
+                    <span>
+                      {r.role ??
+                        (
+                          {
+                            escalating: "Architect or Manager review",
+                            developing: "Developer",
+                            verifying: "Checks / QA",
+                            awaiting_merge: "Owner approval",
+                          } as Record<string, string>
+                        )[r.state] ??
+                        "No active role"}
+                    </span>
+                  )}
+                  {repo && r.issue && (
+                    <a href={repo + "/issues/" + r.issue}>Issue #{r.issue}</a>
+                  )}
+                  {repo && r.pr && (
+                    <a href={repo + "/pull/" + r.pr}>Pull request #{r.pr}</a>
+                  )}
+                </div>
                 {requestInfo && (
                   <div role="alert">
                     <strong>
@@ -574,9 +654,10 @@ export default function Monitor({
                 )}
                 {r.reason === "review_unavailable" && (
                   <p role="alert">
-                    No approved Architect or Manager model is available for this
-                    run. Review the saved model permissions with the worker
-                    operator.
+                    Review could not start after three corrections.{" "}
+                    {r.head && !r.pr
+                      ? "Once reviewer access is restored, recheck this commit. Checks run first, then QA or a reviewer. Model charges may apply."
+                      : "Check the Architect and Manager settings and worker permissions."}
                   </p>
                 )}
                 {r.reason === "correction_exhausted" &&
@@ -599,18 +680,15 @@ export default function Monitor({
                     and QA before merging.
                   </p>
                 )}
-                {repo && (
-                  <p>
-                    {r.issue && (
-                      <a href={repo + "/issues/" + r.issue}>Issue #{r.issue}</a>
-                    )}{" "}
-                    {r.pr && (
-                      <a href={repo + "/pull/" + r.pr}>Pull request #{r.pr}</a>
-                    )}
-                  </p>
-                )}
-                <div role="group" aria-label="Current candidate">
-                  <h3>Candidate</h3>
+                <div
+                  className="candidateCard"
+                  role="group"
+                  aria-label="Current candidate"
+                >
+                  <h3>
+                    <GitCommitHorizontal size={17} aria-hidden="true" />
+                    Candidate
+                  </h3>
                   <code>{r.head ?? "No commit yet"}</code>
                   <p>
                     {r.diff
@@ -627,18 +705,6 @@ export default function Monitor({
                         : "Pending")}
                   </p>
                 </div>
-                {r.previous && (
-                  <div
-                    role="group"
-                    aria-label="Previous candidate"
-                    className="previousCandidate"
-                  >
-                    <h3>Previous candidate · Attempt {r.previous.attempt}</h3>
-                    <code>{r.previous.head}</code>
-                    <CheckResults checks={r.previous.checks} />
-                    {r.previous.qa && <p>QA · {r.previous.qa}</p>}
-                  </div>
-                )}
                 {r.state === "awaiting_merge" && (
                   <p>
                     {r.approved
@@ -695,9 +761,18 @@ export default function Monitor({
                       </form>
                     )}
                   {r.active &&
-                    (r.state === "paused" || r.state === "blocked") && (
-                      <button onClick={() => send("hold")}>
-                        Record decision to keep on hold
+                    r.state === "blocked" &&
+                    r.reason === "review_unavailable" &&
+                    r.head &&
+                    !r.pr &&
+                    !r.escalation && (
+                      <button
+                        className="primary"
+                        disabled={r.recovery_hold}
+                        onClick={() => send("reverify")}
+                      >
+                        <RotateCw aria-hidden="true" />
+                        Recheck and resume
                       </button>
                     )}
                   {r.active &&
@@ -711,6 +786,7 @@ export default function Monitor({
                         </p>
                         <button
                           disabled={r.recovery_hold}
+                          className="primary"
                           onClick={() => send("reverify")}
                         >
                           Reverify restored commit
@@ -746,6 +822,7 @@ export default function Monitor({
                         ticket.
                       </p>
                       <button
+                        className="primary"
                         disabled={r.recovery_hold}
                         onClick={() => send("resolve")}
                       >
@@ -756,12 +833,31 @@ export default function Monitor({
                   {running && r.state === "awaiting_merge" && (
                     <button
                       disabled={r.recovery_hold || r.expired || !r.head}
+                      className="primary"
                       onClick={() => send("merge")}
                     >
                       Merge displayed head {r.head?.slice(0, 8)}
                     </button>
                   )}
+                  {r.active &&
+                    (r.state === "paused" || r.state === "blocked") && (
+                      <button onClick={() => send("hold")}>
+                        Record decision to keep on hold
+                      </button>
+                    )}
                 </fieldset>
+                {r.previous && (
+                  <div
+                    role="group"
+                    aria-label="Previous candidate"
+                    className="previousCandidate"
+                  >
+                    <h3>Previous candidate · Attempt {r.previous.attempt}</h3>
+                    <code>{r.previous.head}</code>
+                    <CheckResults checks={r.previous.checks} />
+                    {r.previous.qa && <p>QA · {r.previous.qa}</p>}
+                  </div>
+                )}
                 {r.history?.length > 0 && (
                   <>
                     <h3>Owner decisions</h3>
@@ -798,21 +894,26 @@ export default function Monitor({
               </>
             )}
           </section>
-          <section>
-            <h2>Recent activity</h2>
+          <section className="activityPanel">
+            <h2>
+              <Activity size={18} aria-hidden="true" />
+              Recent activity
+            </h2>
             {!data.timeline.length && <p>No activity yet.</p>}
-            <ol>
+            <ol aria-label="Recent activity" tabIndex={0}>
               {data.timeline.map((e) => (
                 <li key={e.sequence}>
                   <time dateTime={e.time}>
                     {new Date(e.time).toLocaleString()}
                   </time>
-                  {e.kind === "usage"
-                    ? e.role + " · " + cost(e.cost_usd)
-                    : [e.job_id, e.state, e.reason]
-                        .filter(Boolean)
-                        .map((x) => label(x!))
-                        .join(" · ")}
+                  <span>
+                    {e.kind === "usage"
+                      ? e.role + " · " + cost(e.cost_usd)
+                      : [e.job_id, e.state, e.reason]
+                          .filter(Boolean)
+                          .map((x) => label(x!))
+                          .join(" · ")}
+                  </span>
                 </li>
               ))}
             </ol>

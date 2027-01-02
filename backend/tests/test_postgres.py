@@ -2584,6 +2584,20 @@ async def autorun_scenario(url: URL, root: Path, patch: pytest.MonkeyPatch) -> N
             and "Previous unchanged responses on this attempt: 1" in retries[1]
         )
         assert require(await Execution(db).get(run5), "verifying").corrections == 0
+        async with db.begin() as c:
+            await c.execute(
+                text(
+                    "UPDATE worker_limits SET elapsed=3661.1,started=clock_timestamp()-interval '10 seconds' WHERE project_id=5"
+                )
+            )
+        monitor = await worker_snapshot(db, 5)
+        assert monitor["executing"] and monitor["execution_seconds"] >= 3671
+        async with db.begin() as c:
+            await c.execute(
+                text("UPDATE worker_limits SET started=NULL WHERE project_id=5")
+            )
+        monitor = await worker_snapshot(db, 5)
+        assert not monitor["executing"] and monitor["execution_seconds"] == 3661
     finally:
         await db.dispose()
 
@@ -3218,3 +3232,42 @@ async def dependency_correction(
                 await pulls.candidate(c, run, root)
     finally:
         await db.dispose()
+
+
+@pytest.mark.docker
+def test_recheck_review_block(disposable_url: URL) -> None:
+    from task_manager.adapters.postgres.monitor import Decision, act
+    from task_manager.adapters.postgres.projects import Conflict
+
+    async def scenario() -> None:
+        db = engine(disposable_url)
+        try:
+            async with db.begin() as c:
+                await c.run_sync(migrate, "head")
+                await c.execute(
+                    text("""
+                INSERT INTO projects(repository_id,target_branch) VALUES (10,'develop');
+                INSERT INTO plan_revisions(project_id,revision,status) VALUES(1,1,'approved');
+                INSERT INTO approvals(project_id,revision,approved) VALUES(1,1,true);
+                INSERT INTO tickets(project_id,revision,ticket_id,position,description,acceptance_criteria) VALUES(1,1,'A',1,'test','[]');
+                INSERT INTO ticket_runs(project_id,revision,ticket_id,state,base_sha,target_branch,reason,corrections)
+                  VALUES (1,1,'A','blocked',repeat('a',40),'develop','review_unavailable',3);
+                INSERT INTO attempts(run_id,attempt,candidate_sha) VALUES(1,4,repeat('b',40));
+                """)
+                )
+            run = require(await Execution(db).get(1), "blocked")
+            request = Decision(
+                action="reverify", expected_version=run.version, head=run.head
+            )
+            with pytest.raises(Conflict):
+                await act(
+                    db, 1, 1, "wrong", request.model_copy(update={"head": "f" * 40})
+                )
+            for _ in range(2):
+                await act(db, 1, 1, "retry", request)
+            verified = require(await Execution(db).get(1), "verifying")
+            assert verified.corrections == 3 and verified.head == run.head
+        finally:
+            await db.dispose()
+
+    asyncio.run(scenario())

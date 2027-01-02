@@ -314,10 +314,15 @@ async def work(
             raise PermissionError
         for profile in row.required_checks:
             check_names = names
-            if profile == "calculator.integration":
-                if "server.js" not in row.role_policy["files"]:
+            if profile in ("calculator.api", "calculator.integration"):
+                check_names = names.union(
+                    n for n in references if n.endswith((".js", ".cjs", ".mjs"))
+                )
+                if (
+                    profile == "calculator.integration"
+                    and "server.js" not in check_names
+                ):
                     raise PermissionError
-                check_names = names.union(["server.js"])
             elif profile == "python.unittest":
                 check_names = names.union(n for n in references if n.endswith(".py"))
             elif profile in WEB_CHECKS:
@@ -334,7 +339,8 @@ async def work(
                 check_names = names.union(
                     n
                     for n in references
-                    if n.endswith((".js", ".cjs", ".mjs", "package.json"))
+                    if n.endswith((".js", ".cjs", ".mjs", ".css", ".html"))
+                    or Path(n).name == "package.json"
                 )
             await charge(db, r)
             runner = uuid4().hex

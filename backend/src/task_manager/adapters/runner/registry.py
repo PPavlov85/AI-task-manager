@@ -100,7 +100,11 @@ def snapshot(
         expected = {"server.js"}
         if check_id == "calculator.integration":
             expected.add("index.html")
-        if names != expected:
+        if (
+            not expected <= names
+            or len(names) > len(expected) + 64
+            or not all(n.endswith((".js", ".cjs", ".mjs")) for n in names - expected)
+        ):
             raise ValueError("calculator service scope mismatch")
     elif check_id == "node.test":
         if (
@@ -109,7 +113,8 @@ def snapshot(
                 n.endswith((".test.js", ".test.mjs", ".test.cjs")) for n in names
             )
             or not all(
-                n.endswith((".js", ".cjs", ".mjs")) or Path(n).name == "package.json"
+                n.endswith((".js", ".cjs", ".mjs", ".css", ".html"))
+                or Path(n).name == "package.json"
                 for n in names
             )
         ):

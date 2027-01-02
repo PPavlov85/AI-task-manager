@@ -144,3 +144,209 @@
   text-align: left;
   text-transform: capitalize;
 }
+.monitor .planColumns {
+  align-items: start;
+  grid-template-columns: minmax(0, 1.8fr) minmax(270px, 1fr);
+}
+.monitor .executionHeader,
+.executionMetrics,
+.executionClock,
+.ticketMeta,
+.candidateCard h3 {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.monitor .executionHeader {
+  justify-content: space-between;
+}
+.monitor .executionHeader h1 {
+  margin: 0 0 6px;
+}
+.monitor .executionHeader p {
+  color: var(--muted);
+  margin: 0;
+}
+.monitor .executionHeader .connected {
+  color: #116749;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.connected::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  background: #1aa57b;
+  border-radius: 50%;
+}
+.executionMetrics {
+  font-size: 12px;
+  color: var(--muted);
+  gap: 20px;
+  font-variant-numeric: tabular-nums;
+}
+.executionMetrics b {
+  display: block;
+  color: #222641;
+  font-size: 18px;
+  margin-top: 3px;
+  letter-spacing: -0.3px;
+}
+.executionClock {
+  border-right: 1px solid var(--line);
+  padding-right: 20px;
+}
+.executionClock svg,
+.activityPanel svg,
+.candidateCard svg {
+  color: var(--purple);
+}
+.monitor .ticketMeta {
+  color: var(--muted);
+  font-size: 13px;
+  gap: 8px 14px;
+}
+.monitor .ticketMeta a {
+  font-weight: 550;
+  text-decoration: none;
+}
+.monitor .ticketMeta a:hover {
+  text-decoration: underline;
+}
+.stateTag {
+  background: #eeebff;
+  color: var(--purple);
+  padding: 5px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 650;
+  text-transform: capitalize;
+}
+.stateTag.paused,
+.stateTag.blocked {
+  background: #fff0d6;
+  color: #894811;
+}
+.monitor .ticketTitle {
+  display: block;
+  font-size: 20px;
+  line-height: 1.35;
+  border: 0;
+  padding: 0;
+  margin: 16px 0 8px;
+  letter-spacing: -0.35px;
+}
+.monitor .ticketText {
+  color: var(--muted);
+  margin: 0 0 12px;
+}
+.monitor p {
+  line-height: 1.6;
+}
+.monitor [role="alert"] {
+  margin: 16px 0 0;
+  line-height: 1.6;
+}
+.monitor .candidateCard {
+  margin-top: 18px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 15px 17px;
+  background: #fafbff;
+}
+.monitor .candidateCard h3 {
+  margin: 0 0 6px;
+  gap: 7px;
+}
+.monitor .candidateCard code {
+  color: var(--muted);
+  font-size: 12px;
+}
+.monitor .candidateCard p {
+  margin: 8px 0 0;
+}
+.monitor fieldset:not(:empty) {
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+  margin: 18px 0 0;
+  align-items: center;
+}
+.monitor fieldset p {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--muted);
+}
+.monitor fieldset form {
+  width: 100%;
+  display: grid;
+  gap: 12px;
+}
+.monitor fieldset form button {
+  justify-self: start;
+}
+.monitor fieldset .primary {
+  order: -1;
+}
+.monitor fieldset > p {
+  order: -2;
+}
+.monitor .activityPanel {
+  position: sticky;
+  top: 16px;
+  padding-bottom: 12px;
+}
+.monitor .activityPanel h2 {
+  margin-bottom: 0;
+}
+.monitor .activityPanel ol {
+  overflow-y: auto;
+  max-height: clamp(240px, 58vh, 660px);
+  scrollbar-gutter: stable;
+  scrollbar-color: #b1acd7 #f2f1fa;
+  padding-right: 12px;
+  margin: 8px -10px 0 0;
+  overscroll-behavior: contain;
+}
+.monitor .activityPanel li {
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 5px;
+  padding: 13px 0;
+  font-weight: 550;
+  line-height: 1.45;
+}
+.monitor .activityPanel li:first-child {
+  border-top: 0;
+}
+.monitor .activityPanel time {
+  margin: 0;
+  font-weight: 400;
+}
+.monitor .activityPanel li span::first-letter {
+  text-transform: uppercase;
+}
+@media (max-width: 900px) {
+  .monitor .planColumns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .monitor .activityPanel {
+    position: static;
+  }
+  .monitor .activityPanel ol {
+    max-height: 360px;
+  }
+}
+@media (max-width: 540px) {
+  .executionMetrics {
+    gap: 12px;
+  }
+  .executionClock {
+    padding-right: 12px;
+    gap: 6px;
+  }
+  .monitor fieldset button {
+    width: 100%;
+  }
+}
