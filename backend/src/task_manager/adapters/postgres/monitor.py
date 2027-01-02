@@ -136,6 +136,8 @@ class Completion(BaseModel):
 
 
 class Monitor(BaseModel):
+    execution_seconds: int = 0
+    executing: bool = False
     completion: Completion | None = None
     needs_interface: bool = False
     start_revision: int | None = None
@@ -203,7 +205,18 @@ async def snapshot(db: AsyncEngine, project: int) -> dict[str, Any]:
                 params,
             )
         ).one()
+        clock = (
+            await c.execute(
+                text("""
+            SELECT floor(elapsed + greatest(0,extract(epoch FROM clock_timestamp()-started))) AS seconds,
+                   started IS NOT NULL AS running
+            FROM worker_limits WHERE project_id=:p"""),
+                params,
+            )
+        ).one_or_none()
         result: dict[str, Any] = {
+            "execution_seconds": int(clock.seconds) if clock else 0,
+            "executing": bool(clock and clock.running),
             "timeline": timeline,
             "known": costs.known,
             "unknown": costs.unknown,
@@ -503,7 +516,19 @@ async def act(
                 raise Conflict
             await next_attempt(c, r)
         elif body.action == "reverify":
-            if r.state != "blocked" or r.reason != "drift" or not r.head:
+            if r.state != "blocked" or not r.head:
+                raise Conflict
+            if r.reason == "review_unavailable":
+                if (
+                    r.pr
+                    or r.corrections != MAX_CORRECTIONS
+                    or not await c.scalar(
+                        text("SELECT escalation IS NULL FROM ticket_runs WHERE id=:id"),
+                        vars(r),
+                    )
+                ):
+                    raise Conflict
+            elif r.reason != "drift":
                 raise Conflict
             await c.execute(
                 text("""UPDATE ticket_runs SET check_floor=(SELECT coalesce(max(id),0) FROM checks)

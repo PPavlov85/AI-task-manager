@@ -343,3 +343,31 @@ it("resumes a funded budget pause with the displayed version", async () => {
     }),
   );
 });
+it("shows total active time, separate activity and a same-commit retry", async () => {
+  const { fetch } = setup({
+    ...snapshot,
+    execution_seconds: 3671,
+    executing: false,
+    run: {
+      ...run,
+      pr: null,
+      state: "blocked",
+      attempt: 4,
+      reason: "review_unavailable",
+      description: "Start server — Use modules",
+    },
+  });
+  expect(await screen.findByRole("timer")).toHaveTextContent("01:01:11");
+  expect(screen.getByRole("list", { name: "Recent activity" })).toHaveAttribute(
+    "tabindex",
+    "0",
+  );
+  expect(screen.getByText("Use modules")).toBeVisible();
+  await userEvent.click(screen.getByText("Recheck and resume"));
+  expect(fetch).toHaveBeenCalledWith(
+    "/api/v1/projects/1/runs/7/actions",
+    expect.objectContaining({
+      body: JSON.stringify({ action: "reverify", head, expected_version: 5 }),
+    }),
+  );
+});
