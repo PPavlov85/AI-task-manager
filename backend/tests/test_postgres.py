@@ -2373,7 +2373,8 @@ async def autorun_scenario(url: URL, root: Path, patch: pytest.MonkeyPatch) -> N
               'automatic',jsonb_build_object('owner','octo','repository',i::text,'owner_type','user','project_number',3),10 FROM generate_series(1,8) i;
               INSERT INTO worker_limits(project_id,request_limit,tool_limit,seconds_limit)
                 SELECT id,CASE WHEN id=1 THEN 2 ELSE 10 END,40,120 FROM projects;
-              UPDATE projects SET models=models||'{"architect":"script"}'::jsonb WHERE id=8;
+              UPDATE projects SET models=models||'{"architect":"script"}'::jsonb,
+                  role_policy=(role_policy-'remote_models')||'{"remote_roles":["developer","qa","architect"]}'::jsonb WHERE id=8;
               UPDATE worker_limits SET request_limit=12,tool_limit=80 WHERE project_id=8;
               UPDATE worker_limits SET tool_limit=1 WHERE project_id=4;
               UPDATE worker_limits SET elapsed=seconds_limit,stopped='budget' WHERE project_id=5;

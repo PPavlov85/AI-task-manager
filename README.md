@@ -434,8 +434,13 @@ and `cd backend && uv run --locked task-manager-worker --autorun --check`
 to check installation without starting execution. No project is enrolled by
 migration. With the worker stopped, register the repository, verify the target
 and set models and a positive spending threshold in project settings.
-Configure the approved file and model allowlists in PostgreSQL. Adapt this
-example to an explicitly authorized project and its exact model IDs.
+Configure worker permissions for each authorized project in PostgreSQL.
+With `remote_roles`, each listed role can use its model from Settings. The worker
+captures the selected models at the first successful context preparation for a run.
+Revoking a role blocks further dispatch. Optional review by the Architect or Manager
+requires including that role too. Projects without `remote_roles` retain their
+existing `remote_models` restrictions. Provider availability, supported features,
+privacy requirements and spending checks still apply.
 
 ```sql
 BEGIN;
@@ -444,7 +449,7 @@ UPDATE projects SET role_policy = '{
   "checks":["python.syntax"],
   "developer":["read","patch"],
   "qa":["read","diff","check"],
-  "remote_models":["provider/approved-model"]
+  "remote_roles":["developer","qa"]
 }' WHERE id=1;
 INSERT INTO worker_limits(project_id,request_limit,tool_limit,seconds_limit)
 VALUES (1, 12, 64, 900);

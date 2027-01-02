@@ -42,6 +42,7 @@ from task_manager.application.context import (
     digest,
     encode,
     excerpt,
+    permits_remote,
     safe,
 )
 from task_manager.application.contracts import Contract
@@ -578,14 +579,13 @@ async def escalate(db: AsyncEngine, r: Run) -> None:
             )
         ).one()
         snapshot = row.context_snapshot or {}
-        allowed = set(row.role_policy.get("remote_models", [])) & set(
-            snapshot.get("policy", {}).get("remote_models", [])
-        )
         role = next(
             (
                 key
                 for key in ("architect", "manager")
-                if snapshot.get("models", {}).get(key) in allowed
+                if (model := snapshot.get("models", {}).get(key))
+                and permits_remote(snapshot.get("policy", {}), key, model)
+                and permits_remote(row.role_policy, key, model)
             ),
             None,
         )
